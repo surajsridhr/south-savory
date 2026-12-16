@@ -254,12 +254,17 @@ async function lunchFlow(browser) {
     await ev(page, () => { delete S.events.mY; delete S.events.mZ; histSet('p', 'month'); });
     await ev(page, () => { delete S.events.mA; delete S.events.mB; delete S.events.mC; render(); }); }
   ok('Unpaid has no extra label', !(await page.textContent('#owedAcc summary')).includes('oldest'));
-  ok('Unpaid starts folded', !(await ev(page, () => document.getElementById('owedAcc').open)) && !(await page.locator('#owedAcc >> text=Mark paid').first().isVisible()));
+  ok('Unpaid starts folded', !(await ev(page, () => document.getElementById('owedAcc').open)) && !(await page.locator('#owedAcc a.row').first().isVisible()));
   await page.click('#owedAcc summary');
-  ok('tapping Unpaid opens the list', await page.locator('#owedAcc >> text=Mark paid').first().isVisible());
-  await page.locator('#owedAcc >> text=Mark paid').first().click();
-  ok('marking paid keeps the list open', await ev(page, () => document.getElementById('owedAcc').open));
+  ok('tapping Unpaid opens one line a person, no order details', await page.locator('#owedAcc a.row').first().isVisible() && (await page.locator('#owedAcc >> text=Mark paid').count()) === 0);
+  await page.locator('#owedAcc a.row').first().click();
+  ok('tapping a person opens their unpaid orders', (await page.locator('main >> text=Mark paid').count()) > 0);
+  await page.locator('main >> text=Mark paid').first().click();
+  ok('marking paid keeps the order in place, now Paid', (await page.locator('main .chip.paid').count()) === 1);
+  await page.goBack(); await page.waitForTimeout(200);
+  ok('back returns to History with Unpaid still open', await ev(page, () => current.startsWith('#/history') && document.getElementById('owedAcc').open));
   await page.click('#owedAcc summary');
+  await ev(page, () => histSet('p', 'month'));
   { await ev(page, () => { S.events.mS = { id: 'mS', kind: 'drop', title: 'T', date: '2026-01-05', status: 'closed', items: [], createdAt: 1, orders: [{ id: 'aS', name: 'A', lines: [{ ref: 'x', q: 1, price: 100 }], delivered: true, paid: true }] }; render(); window.scrollTo(0, 80); });
     const y0 = await ev(page, () => window.scrollY);
     await page.click('button[aria-label="Previous month"]');
@@ -408,7 +413,7 @@ async function customFlow(browser) {
     const inRevenue = () => ev(page, (id) => { const e = S.events[id]; return revenueBy(e.date.slice(0, 7)).cats.custom.n; }, cid);
     ok('a custom order not yet handed over is pending, not in revenue', await ev(page, (id) => !isPast(S.events[id]) && upcomingCustom().length === 1, cid) && await inRevenue() === 0);
     await page.locator('.order').getByRole('button', { name: 'Deliver', exact: true }).click();
-    ok('handed over: closed even before it is paid, with a note saying so', await ev(page, (id) => isPast(S.events[id]) && upcomingCustom().length === 0, cid) && (await page.textContent('main')).includes('stays under Unpaid'));
+    ok('handed over: closed even before it is paid', await ev(page, (id) => isPast(S.events[id]) && upcomingCustom().length === 0, cid));
     ok('handed over but unpaid: listed under Unpaid', await ev(page, () => owedGroups().length === 1));
     ok('a closed custom order counts in revenue', await inRevenue() === 1);
     await page.goto(URL + '#/'); await page.waitForTimeout(200);
@@ -481,7 +486,9 @@ async function fromDiskFlow(browser) {
   ok('from disk: order still there after reload', await page.evaluate(() => events('lunch')[0].orders.length === 1));
   await page.click('.bar .act');            // Menu list
   await page.goBack(); await page.waitForTimeout(200);
-  ok('from disk: phone back button returns Home', (await page.locator('.tile').count()) === 4);
+  ok('from disk: phone back returns to the screen before (Daily lunch)', (await page.textContent('.bar h1')) === 'Daily lunch');
+  await page.goBack(); await page.waitForTimeout(200);
+  ok('from disk: back again returns Home', (await page.locator('.tile').count()) === 4);
   ok('no page errors (disk)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
@@ -510,6 +517,8 @@ async function backFlow(browser) {
   await page.fill('#ieName', 'Half typed');
   await page.goBack(); await page.waitForTimeout(400);
   ok('back: with a sheet open it only closes the sheet', (await page.locator('.sheet').count()) === 0 && (await page.textContent('.bar h1')) === 'Ingredients');
+  await page.goBack(); await page.waitForTimeout(200);
+  ok('back: then back goes to the screen before (Costs)', (await page.textContent('.bar h1')) === 'Costs');
   await page.goBack(); await page.waitForTimeout(200);
   ok('back: then back goes Home', await home());
   ok('no page errors (back)', errors.length === 0, errors.join(' | '));

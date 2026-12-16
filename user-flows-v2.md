@@ -19,7 +19,7 @@ The app does four things: **create the menu, take orders, mark delivery, settle.
 
 ## Menu lists
 
-Every category has its own menu list: lunch, batter, drops. Custom orders pick from the lunch list.
+Every category has its own menu list: lunch, batter, drops. Custom orders pick from the lunch list and, since 16 Dec, the batter list (by the kg, in 250 g steps, at the batter rate; costed from the batter recipe).
 
 - A new item (name + price) can be added from **two places**: while setting a day's menu (saved to the list in the same step), or from the menu list itself.
 - Starting lists are pulled from the old app's items and sorted into categories. They are not exhaustive; add more any time.

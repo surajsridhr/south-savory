@@ -97,7 +97,7 @@ await page.click('.bar .back'); await wait(page);
 ok('Back with no edits does not ask', asked === '' && await title(page) === 'Costs');
 await page.click(`a.row[href="#/costs/item/lunch/${rice}"] >> nth=0`); await wait(page);
 await page.goBack(); await wait(page);
-ok('phone back from the recipe goes to Home', (await page.textContent('#app')).includes('Daily lunch') && asked === '');
+ok('phone back from the recipe goes to the screen before (Costs)', await title(page) === 'Costs' && asked === '');
 await page.click('.tabbar >> text=Costs'); await wait(page);
 answer = 'accept';
 
@@ -152,7 +152,7 @@ await page.fill('#ieName', 'raw rice '); await page.click('#ieSave'); await wait
 ok('same name in other case refused', await ev(page, () => S.costs.ings.filter(g => normName(g.name) === 'raw rice').length === 1));
 await page.click('.sheet .sh >> text=Cancel'); await wait(page);
 await page.click('button.row:has-text("Raw Rice")'); await wait(page);
-ok('an ingredient in recipes keeps to units counted the same way, and says why', (await page.locator('#ieUnit option').evaluateAll(os => os.map(o => o.value).join(','))) === 'kg' && (await page.textContent('.sheet')).includes('so amounts there stay in g'));
+ok('an ingredient in recipes keeps to units counted the same way', (await page.locator('#ieUnit option').evaluateAll(os => os.map(o => o.value).join(','))) === 'kg');
 const before = await ev(page, id => unitCost('lunch', id), rice);
 await page.fill('#iePrice', '100'); await page.click('#ieSave'); await wait(page);
 const after = await ev(page, id => unitCost('lunch', id), rice);

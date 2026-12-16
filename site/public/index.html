@@ -737,6 +737,7 @@ function orderWhat(ev,o){
     }
     var it=evItem(ev,ln.ref); var nm=it?it.name:"Item";
     if(ev.kind==="batter") parts.push(nm+" "+kgLabel(q)+(ln.top?" with topping":""));
+    else if(it&&it.src==="batter") parts.push(nm+" "+kgLabel(q));
     else if(ev.kind==="drop"&&it&&it.unit==="kg") parts.push(nm+" "+kgLabel(q));
     else parts.push((q>1||ev.kind==="drop"?q+" ":"")+nm+(it&&it.unit==="portion"?(q>1?" portions":" portion"):""));
   });
@@ -824,6 +825,30 @@ function owedGroups(){
   return Object.keys(g).map(function(k){ var x=g[k]; x.rows.sort(function(a,b){return byDate(a.ev,b.ev);}); return x; })
     .sort(function(a,b){ return (b.total-a.total)||(a.oldest<b.oldest?-1:a.oldest>b.oldest?1:(a.oldestT-b.oldestT))||(a.name<b.name?-1:1); }); /* who owes most first */
 }
+function owedKey(name){ return normName(name)||"(no name)"; }
+/* the kind and date of an order, without the customer's name (the row already carries it) */
+function owedLabel(ev){ return ev.kind==="custom"?"Custom · "+fmtDate(ev.date):evLabel(ev); }
+/* one person's unpaid orders, each with Mark paid; one marked paid stays in place until you leave */
+function viewOwed(key){
+  var rows=[], name=null;
+  events().forEach(function(ev){ ev.orders.forEach(function(o){
+    if(o.untracked||owedKey(o.name)!==key) return;
+    var was=held.o[o.id]; if(o.paid&&!(was&&!was.paid)) return;
+    var t=orderTotal(ev,o); if(t<=0) return;
+    rows.push({ev:ev,o:o,t:t}); name=name||o.name;
+  }); });
+  rows.sort(function(a,b){return byDate(b.ev,a.ev);});
+  var due=rows.filter(function(r){return !r.o.paid;}), total=due.reduce(function(a,r){return a+r.t;},0);
+  $app.innerHTML=bar(name||"Unpaid","#/history")+'<main class="page">'+
+    (rows.length?'<div class="card strip num" style="margin-top:4px"><div><div class="lab">Unpaid</div><div class="v money">'+rupee(total)+'</div></div><div><div class="lab">Orders</div><div class="v">'+due.length+'</div></div></div>'+
+      '<div class="list" style="margin-top:16px">'+rows.map(function(r){
+        var chip=r.o.paid?'<button class="chip paid" aria-pressed="true" onclick="togglePaid(\''+r.ev.id+'\',\''+r.o.id+'\')">'+I.check+'Paid</button>':'<button class="chip unpaid" onclick="togglePaid(\''+r.ev.id+'\',\''+r.o.id+'\')">Mark paid</button>';
+        return '<div class="row"><a class="grow" href="'+evRoute(r.ev)+'" style="color:inherit;text-decoration:none"><span class="t1" style="display:block">'+fmtDate(r.ev.date)+'</span><span class="t2" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+({lunch:"Lunch",batter:"Batter",drop:"Drop",custom:"Custom"}[r.ev.kind])+' · '+esc(orderWhat(r.ev,r.o))+'</span></a>'+
+          '<span class="val num">'+rupee(r.t)+'</span>'+chip+'</div>';
+      }).join("")+'</div>'
+    :'<p class="empty" style="margin-top:12px">All paid.</p>')+'</main>';
+  tabbar("history");
+}
 function changeRows(){
   var out=[];
   events().forEach(function(ev){ ev.orders.forEach(function(o){ if(Number(o.changeDue)>0&&!o.changeGiven) out.push({ev:ev,o:o}); }); });
@@ -858,8 +883,13 @@ function route(){
   var parts=h.slice(1).split("?"); (parts[1]||"").split("&").forEach(function(p){ if(!p) return; var kv=p.split("="); q[kv[0]]=decodeURIComponent(kv[1]||""); });
   return {path:parts[0]||"/",q:q};
 }
-/* the phone's back history is only ever two steps, Home and the screen on top of it,
-   so back goes to Home and back again closes the app */
+/* the phone's back history is only ever two steps, Home and the screen on top of it, so back
+   from Home closes the app. The screens in between are kept here instead: back walks them
+   one at a time (with the scroll where you left it), and only then lands on Home. */
+var trail=[];
+function hashPath(h){ return String(h||"").split("?")[0]; }
+function isTabRoot(h){ var p=hashPath(h); return p==="#/history"||p==="#/costs"; }
+var noTrail=false;
 function isHomeHash(h){ return !h||h==="#"||h==="#/"; }
 var stepping=false;   /* history.back() is on its way; a screen opened meanwhile is added once it lands */
 function onTop(){ return !!(history.state&&history.state.top); }
@@ -871,7 +901,16 @@ if(canPush){ try{
 }catch(e){ canPush=false; } }
 function go(h){
   if(h!==current&&!leaveRecipeOk()) return;
-  var same=(h===current); current=h; if(!same) held={o:{}};
+  var same=(h===current);
+  if(!same&&!noTrail){
+    if(isHomeHash(h)||isTabRoot(h)) trail=[];
+    else {
+      var ix=-1; trail.forEach(function(t,k){ if(hashPath(t.h)===hashPath(h)) ix=k; });
+      if(ix>=0) trail=trail.slice(0,ix);   /* going back to a screen already passed through: drop what came after it */
+      else if(!isHomeHash(current)&&current.indexOf("/setup")<0&&hashPath(current)!==hashPath(h)) trail.push({h:current,y:window.scrollY});   /* forms aren't returned to */
+    }
+  }
+  current=h; if(!same) held={o:{}};
   if(!same&&canPush){ try{
     if(stepping){}
     else if(isHomeHash(h)){ if(onTop()){ stepping=true; history.back(); } else history.replaceState({top:false},"",h); }
@@ -880,16 +919,26 @@ function go(h){
   }catch(e){ canPush=false; } }
   closeSheet(true); render(); if(!same) window.scrollTo(0,0);
 }
+/* Back: the screen before this one, else the screen's own parent */
+function goBack(fallback){
+  if(!trail.length){ go(fallback||"#/"); return; }
+  if(!leaveRecipeOk()) return;
+  var t=trail.pop(); noTrail=true; try{ go(t.h); } finally{ noTrail=false; }
+  window.scrollTo(0,t.y||0);
+}
 window.addEventListener("popstate",function(){
   if(stepping){ stepping=false; if(!isHomeHash(current)){ try{ history.pushState({top:true},"",current); }catch(e){} } return; }   /* our own step back to Home */
   /* back with a sheet open only closes the sheet, so a half-typed order isn't lost to a stray press */
   if(sheetOpen){ try{ history.pushState({top:true},"",current); }catch(e){} closeSheet(); return; }
   if(!leaveRecipeOk()){ try{ history.pushState({top:true},"",current); }catch(e){} return; }
+  /* an address typed or linked from outside is a new screen, not a step back */
+  if(!isHomeHash(location.hash)&&location.hash!==current){ if(trail.length&&hashPath(trail[trail.length-1].h)===hashPath(location.hash)) trail.pop(); else trail=[]; current=location.hash; held={o:{}}; closeSheet(true); render(); window.scrollTo(0,0); return; }
+  if(trail.length){ var t=trail.pop(); try{ history.pushState({top:true},"",t.h); }catch(e){} current=t.h; held={o:{}}; closeSheet(true); render(); window.scrollTo(0,t.y||0); return; }
   current=location.hash||"#/"; held={o:{}}; closeSheet(true); render(); window.scrollTo(0,0); });
 document.addEventListener("click",function(e){
   var a=e.target.closest&&e.target.closest('a[href^="#"]');
   if(!a||e.defaultPrevented||e.metaKey||e.ctrlKey) return;
-  e.preventDefault(); go(a.getAttribute("href"));
+  e.preventDefault(); if(a.classList.contains("back")) goBack(a.getAttribute("href")); else go(a.getAttribute("href"));
 });
 
 var $app=document.getElementById("app"), $dock=document.getElementById("dock");
@@ -910,6 +959,7 @@ function render(){
   dock("");
   if(p==="/"||p==="") return viewHome();
   if(p==="/history") return viewHistory(r.q);
+  if((m=p.match(/^\/owed\/(.+)$/))) return viewOwed(decodeURIComponent(m[1]));
   if(p==="/lunch") return viewLunch(r.q);
   if(p==="/lunch/setup") return viewLunchSetup(r.q);
   if(p==="/batter") return viewBatterList();
@@ -958,12 +1008,9 @@ function viewHome(){
     return '<a class="tile'+(d.quiet?' quiet':'')+'" href="'+href+'">'+catImg(img)+'<span class="tbody"><span class="name">'+name+'</span><span class="when">'+esc(d.when)+'</span>'+
       (b?'<span class="when num">'+esc(b)+'</span>':'')+'</span>'+(d.quiet?'':'<span class="fig num">'+d.fig+'</span>')+'</a>';
   }
-  var og=owedGroups(), owed=og.reduce(function(a,g){return a+g.total;},0), ch=changeRows();
   $app.innerHTML='<header class="brandhead"><h1 style="margin:0">'+SS_WORD+'</h1></header>'+
     '<main class="page">'+saveWarning()+((SYNC.state==="offline"&&Object.keys(SYNC.pending).length)||SYNC.state==="signedout"?'<p class="notice neutral" style="margin:0 0 12px" id="syncState">'+esc(syncText())+'</p>':'')+'<p class="dateline">'+fmtDate(t)+(isMonday(t)?" · Monday, kitchen off":"")+'</p>'+
     '<div class="tiles">'+tile("Daily lunch","#/lunch",lunchTile,"lunch")+tile("Batter","#/batter",bt,"batter")+tile("Special drops","#/drops",dt,"drop")+tile("Custom orders","#/custom",ct,"custom")+'</div>'+
-    (og.length?'<a class="card owedrow" href="#/history"><span><span style="font-weight:500">Unpaid</span><span class="sub" style="display:block;margin:0">'+og.length+' '+(og.length===1?"person":"people")+' · oldest '+relLower(og.reduce(function(m,g){return g.oldest<m?g.oldest:m;},og[0].oldest))+'</span></span><span class="big num">'+rupee(owed)+'</span>'+I.chev+'</a>':'')+
-    (ch.length?'<a class="card owedrow" href="#/history"><span><span style="font-weight:500">Change to give</span><span class="sub" style="display:block;margin:0">'+ch.length+' '+(ch.length===1?"person":"people")+'</span></span><span class="big num" style="font-weight:500">'+rupee(ch.reduce(function(a,r){return a+Number(r.o.changeDue);},0))+'</span>'+I.chev+'</a>':'')+
     '</main>';
   tabbar("home");
 }
@@ -978,10 +1025,10 @@ function viewLunch(q){
   if(d===t||d===tm) seg='<div class="seg full" role="group" aria-label="Day" style="margin-top:4px"><button aria-pressed="'+(d===t)+'" onclick="go(\'#/lunch?d='+t+'\')">Today · '+fmtDate(t)+'</button><button aria-pressed="'+(d===tm)+'" onclick="go(\'#/lunch?d='+tm+'\')">Tomorrow · '+fmtDate(tm)+'</button></div>';
   var body='';
   if(!ev){
-    if(isMonday(d)) body='<div class="section"><div class="card pad"><p style="font-weight:500">Mondays are off</p><p class="sub">No lunch menu on a Monday. Monday food goes in as a custom order.</p><div class="btnrow"><a class="btn secondary" href="#/custom/setup?d='+d+'">New custom order</a></div></div></div>';
-    else if(S.holidays[d]) body='<div class="section"><div class="card pad"><p style="font-weight:500">Holiday</p><p class="sub">No lunch on '+fmtDate(d)+'.</p><div class="btnrow"><button class="btn secondary" onclick="toggleHoliday(\''+d+'\')">Remove holiday</button></div></div></div>';
+    if(isMonday(d)) body='<div class="section"><div class="card pad"><p style="font-weight:500">Mondays are off</p><div class="btnrow"><a class="btn secondary" href="#/custom/setup?d='+d+'">New custom order</a></div></div></div>';
+    else if(S.holidays[d]) body='<div class="section"><div class="card pad"><p style="font-weight:500">Holiday</p><div class="btnrow"><button class="btn secondary" onclick="toggleHoliday(\''+d+'\')">Remove holiday</button></div></div></div>';
     else{
-      body='<div class="section"><div class="card pad"><p style="font-weight:500">No menu for '+relLower(d)+' yet</p><p class="sub">Pick dishes from the lunch list, then take orders.</p></div>'+
+      body='<div class="section"><div class="card pad"><p style="font-weight:500">No menu for '+relLower(d)+' yet</p></div>'+
         '<div class="btnrow"><button class="btn text" onclick="toggleHoliday(\''+d+'\')">Mark '+relLower(d)+' a holiday</button></div></div>';
       dock('<a class="btn primary" href="#/lunch/setup?d='+d+'">Set '+relLower(d)+'\'s menu</a>');
     }
@@ -992,7 +1039,7 @@ function viewLunch(q){
   }
   $app.innerHTML=bar("Daily lunch","#/",'<a class="act" href="#/menu/lunch">Menu list</a>')+'<main class="page">'+seg+
     (ev?'<div style="display:flex;align-items:baseline;gap:8px;margin-top:18px"><h2 class="title">'+relDate(d)+'</h2>'+(ev.status==="done"?'<span class="pill">Done for the day</span>':'<a class="btn text" style="margin-left:auto" href="#/lunch/setup?d='+d+'">Edit menu</a>')+'</div>':'')+
-    body+(d!==t&&d!==tm?'':'<p class="foot">Past days are in History.</p>')+'</main>';
+    body+'</main>';
   tabbar("home");
 }
 function toggleHoliday(d){
@@ -1031,7 +1078,7 @@ function eventBody(ev){
       (byPortion?'':'<div><div class="lab">'+makeWord+'</div><div class="v">'+esc(qtyText(ev,kc))+'</div></div>')+
       '<div><div class="lab">Total</div><div class="v money">'+rupee(st.total)+'</div></div>'+
       '<div><div class="lab">Unpaid</div><div class="v">'+rupee(st.unpaid)+'</div></div></div>'+
-      (miss?'<p class="notice" style="margin-top:10px">Some items have no price yet, so the total is short. Set prices in the menu list or on the order.</p>':'')+'</div>'+
+      (miss?'<p class="notice" style="margin-top:10px">Some items have no price yet, so the total is short.</p>':'')+'</div>'+
     '<div class="section"><h2>'+countTitle+'<span class="aside">'+(ev.kind==="lunch"&&ev.combos&&ev.combos.length?"combos counted as dishes":"")+'</span></h2>'+
       (kc.length?'<div class="card pad count">'+rows+'</div>':'<p class="empty">No items on this menu.</p>')+'</div>'+
     orderSections(ev,orders);
@@ -1084,7 +1131,7 @@ function doneForDay(evId){
   var st=eventStats(ev), kc=kitchenCount(ev).filter(function(c){return c.q;});
   var undel=ev.orders.filter(function(o){return !o.delivered;}).length;
   openSheet({title:"Done for the day",short:true,cancel:false,onclose:function(){ afterDay(ev); },body:
-    '<p class="sub" style="margin:0 0 12px">'+relDate(ev.date)+' · '+fmtDate(ev.date)+'. Orders are closed. To add an order or change the menu, reopen the day.</p>'+
+    '<p class="sub" style="margin:0 0 12px">'+relDate(ev.date)+' · '+fmtDate(ev.date)+'</p>'+
     '<div class="card strip num"><div><div class="lab">Orders</div><div class="v">'+st.n+'</div></div><div><div class="lab">Total</div><div class="v money">'+rupee(st.total)+'</div></div><div><div class="lab">Unpaid</div><div class="v">'+rupee(st.unpaid)+'</div></div></div>'+
     '<p class="sub" style="margin-top:10px">'+(undel?undel+" not delivered yet":"All delivered")+' · '+rupee(st.paid)+' paid</p>'+
     (kc.length?'<div class="section" style="margin-top:18px"><h2>Cooked</h2><div class="card pad count">'+kc.map(function(c){return '<div class="ci"><div class="cn">'+esc(c.it.name)+'</div><div class="cv">'+c.q+'</div></div>';}).join("")+'</div></div>':''),
@@ -1126,11 +1173,11 @@ function viewLunchSetup(q){
   $app.innerHTML=bar(ev?"Edit menu":"Set menu","#/lunch?d="+d)+'<main class="page">'+
     '<div class="field"><label class="f">Date</label><div class="seg full" role="group"><button aria-pressed="'+(dd===t)+'" onclick="draft.date=\''+t+'\';render()">Today · '+fmtDate(t)+'</button><button aria-pressed="'+(dd===tm)+'" onclick="draft.date=\''+tm+'\';render()">Tomorrow · '+fmtDate(tm)+'</button></div></div>'+
     (blocked?'<p class="notice" style="margin-top:12px">'+blocked+'</p>':'')+(clash?'<p class="notice" style="margin-top:12px">'+relDate(dd)+' already has a menu. Edit that one instead.</p>':'')+
-    '<div class="section"><h2>Dishes<span class="aside num">'+chosen.length+' picked'+(chosen.length?' · <button class="btn text" style="height:auto;padding:0;font-size:inherit" onclick="untickAll()">Untick all</button>':'')+'</span></h2><p class="sub" style="margin:-4px 0 8px">A dish with no price gets it for good when you type one here. Changing an existing price here is for this day only.</p>'+'<input type="search" class="search" placeholder="Search dishes" aria-label="Search dishes" oninput="filterDishes(this.value)">'+groups+
+    '<div class="section"><h2>Dishes<span class="aside num">'+chosen.length+' picked'+(chosen.length?' · <button class="btn text" style="height:auto;padding:0;font-size:inherit" onclick="untickAll()">Untick all</button>':'')+'</span></h2><p class="sub" style="margin:-4px 0 8px">Price changes here are for this day only.</p>'+'<input type="search" class="search" placeholder="Search dishes" aria-label="Search dishes" oninput="filterDishes(this.value)">'+groups+
       '<button class="btn secondary block" onclick="newItemSheet(\'lunch\',true)">New dish</button></div>'+
-    '<div class="section"><h2>Combos<span class="aside">set fresh each day</span></h2><p class="sub" style="margin:-4px 0 0">The customer pays the combo price. The kitchen only sees the dishes.</p>'+combos+
+    '<div class="section"><h2>Combos<span class="aside">set fresh each day</span></h2>'+combos+
       '<button class="btn secondary block" onclick="draft.combos.push({id:uid(),name:\'Combo \'+(draft.combos.length+1),price:null,dishes:[]});render()">Add a combo</button></div>'+
-    (ev?'<div class="section"><button class="btn danger" onclick="clearLunch(\''+ev.id+'\')">Clear '+relLower(ev.date)+'\'s menu</button><p class="hint">Removes the menu'+(ev.orders.length?' and its '+plural(ev.orders.length,"order"):'')+'. You can set it again any time.</p></div>':'')+
+    (ev?'<div class="section"><button class="btn danger" onclick="clearLunch(\''+ev.id+'\')">Clear '+relLower(ev.date)+'\'s menu</button></div>':'')+
     '</main>';
   dock('<button class="btn primary" '+(blocked||clash||!chosen.length?'disabled':'')+' onclick="saveLunch()">'+(ev?"Save menu":"Save menu · "+plural(chosen.length,"dish","dishes"))+'</button>');
   tabbar("home");
@@ -1187,7 +1234,7 @@ function viewBatterList(){
       var kg=0; kitchenCount(b).forEach(function(c){kg+=c.q;});
       return '<a class="row" href="#/batter/'+b.id+'"><span class="grow"><span class="t1" style="display:block">'+relDate(b.date)+(relDate(b.date)!==fmtDate(b.date)?" · "+fmtDate(b.date):"")+'</span><span class="t2" style="display:block">'+esc(b.items.map(function(i){return i.name;}).join(", "))+'</span></span><span class="val num" style="text-align:right"><span style="display:block;font-weight:500">'+fmtKg(kg)+'</span><span class="t2" style="display:block">'+plural(b.orders.length,"order")+'</span></span>'+I.chev+'</a>';
     }).join("")+'</div>':'<p class="empty">No batch open. Start one when you post the batter menu.</p>')+'</div>'+
-    '<p class="foot">Closed batches are in History.</p></main>';
+    '</main>';
   dock('<a class="btn primary" href="#/batter/setup">New batch</a>');
   tabbar("home");
 }
@@ -1270,7 +1317,7 @@ function viewDropList(){
         return '<a class="row" href="#/drops/'+d.id+'"><span class="grow"><span class="t1" style="display:block">'+esc(d.title)+'</span><span class="t2" style="display:block">'+esc(d.items.map(function(i){return i.name;}).join(", "))+'</span></span><span class="val num" style="text-align:right"><span style="display:block;font-weight:500">'+plural(d.orders.length,"order")+'</span><span class="t2" style="display:block">'+rupee(eventStats(d).total)+'</span></span>'+I.chev+'</a>';
       }).join("")+'</div></div>';
     }).join(""):'<div class="section" style="margin-top:8px"><p class="empty">No drop open. Start one for a festival, ragi malt, lehya or anything else.</p></div>')+
-    '<p class="foot">Closed drops are in History.</p></main>';
+    '</main>';
   dock('<a class="btn primary" href="#/drops/setup">New drop</a>');
   tabbar("home");
 }
@@ -1324,10 +1371,18 @@ function viewCustomList(){
     '<div class="section" style="margin-top:8px"><h2>Coming up<span class="aside">'+plural(up.length,"order")+'</span></h2>'+(up.length?up.map(function(ev){
       var o=ev.orders[0]||{lines:[]};
       return '<div class="list custcard"><a class="row" href="#/custom/'+ev.id+'"><span class="grow"><span class="t1" style="display:block">'+esc(o.name||"No name")+'</span><span class="t2" style="display:block">'+relDate(ev.date)+(relDate(ev.date)!==fmtDate(ev.date)?" · "+fmtDate(ev.date):"")+'</span><span class="t2" style="display:block;white-space:normal">'+esc(orderWhat(ev,o))+'</span></span><span class="amt num">'+rupee(orderTotal(ev,o))+'</span>'+I.chev+'</a></div>';
-    }).join(""):'<p class="empty">No custom orders coming up.</p>')+'</div><p class="foot">Past custom orders are in History.</p></main>';
+    }).join(""):'<p class="empty">No custom orders coming up.</p>')+'</div></main>';
   dock('<a class="btn primary" href="#/custom/setup">New custom order</a>');
   tabbar("home");
 }
+/* a custom order can take lunch dishes and batter; batter lines are by the kg at the batter list's rate */
+function customMenuItem(ref){
+  var i=S.menus.lunch.filter(function(x){return x.id===ref;})[0]; if(i) return {id:i.id,name:i.name,group:i.group,price:i.price};
+  var b=S.menus.batter.filter(function(x){return x.id===ref;})[0]; if(b) return {id:b.id,name:b.name+" batter",price:b.rate,unit:"kg",src:"batter",base:b.name};
+  return null;
+}
+function customFake(){ return {kind:"custom",items:S.menus.lunch.map(function(i){return {id:i.id,name:i.name,price:i.price};}).concat(S.menus.batter.map(function(b){return {id:b.id,name:b.name,price:b.rate,unit:"kg",src:"batter"};})),combos:[]}; }
+function kgStepper(ref,q){ return '<span class="step"><button aria-label="Less" '+(q?'':'disabled')+' onclick="csStep(\''+ref+'\',-0.25)">−</button><span class="q" style="min-width:58px">'+(q?kgLabel(q):"0")+'</span><button aria-label="More" onclick="csStep(\''+ref+'\',0.25)">+</button></span>'; }
 function viewCustomSetup(q){
   var ev=q.id?S.events[q.id]:null;
   var key="custom:"+(q.id||"new");
@@ -1336,7 +1391,7 @@ function viewCustomSetup(q){
     draft={key:key,kind:"custom",name:o?o.name:"",ch:o?o.ch:"dm",date:ev?ev.date:(q.d||addDays(todayKey(),2)),lines:{},price:{}};
     if(ev){ o.lines.forEach(function(l){ draft.lines[l.ref]=l.qty; if(l.price!=null) draft.price[l.ref]=l.price; }); }
   }
-  var fake={kind:"custom",items:S.menus.lunch.map(function(i){return {id:i.id,name:i.name,price:i.price};}),combos:[]};
+  var fake=customFake();
   var total=0; Object.keys(draft.lines).forEach(function(ref){ total+=linePrice(fake,{ref:ref,qty:draft.lines[ref],price:draft.price[ref]}); });
   var groups=LUNCH_GROUPS.map(function(g){
     var items=S.menus.lunch.filter(function(i){return i.group===g;}).sort(function(a,b){ var qa=draft.lines[a.id]?0:1,qb=draft.lines[b.id]?0:1; return qa-qb||a.name.localeCompare(b.name); });
@@ -1348,21 +1403,28 @@ function viewCustomSetup(q){
         (qn?'<div class="lp">Line price <span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price" value="'+lp+'" oninput="draft.price[\''+it.id+'\']=num(this.value);csTotal()"></span></div>':'')+'</div>';
     }).join("")+'</div></div>';
   }).join("");
+  var bat=S.menus.batter.slice().sort(function(a,b){ var qa=draft.lines[a.id]?0:1,qb=draft.lines[b.id]?0:1; return qa-qb||a.name.localeCompare(b.name); });
+  if(bat.length) groups+='<div class="sgroup"><div class="grouphead">Batter</div><div class="list">'+bat.map(function(it){
+      var qn=draft.lines[it.id]||0, lp=linePrice(fake,{ref:it.id,qty:qn,price:draft.price[it.id]});
+      return '<div class="pick wrap" data-name="'+esc(normName(it.name+" batter"))+'"><span class="grow"><span class="nm">'+esc(it.name)+'</span><span class="meta" style="display:block">'+(it.rate==null?"No price":rupee(it.rate)+" per kg")+'</span></span>'+
+        kgStepper(it.id,qn)+
+        (qn?'<div class="lp">Line price <span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price" value="'+lp+'" oninput="draft.price[\''+it.id+'\']=num(this.value);csTotal()"></span></div>':'')+'</div>';
+    }).join("")+'</div></div>';
   $app.innerHTML=bar(ev?"Edit custom order":"New custom order",ev?"#/custom/"+ev.id:"#/custom")+'<main class="page">'+
     '<div class="field"><label class="f" for="cname">Customer name</label><input type="text" id="cname" autocomplete="off" autocapitalize="words" value="'+esc(draft.name)+'" oninput="draft.name=this.value;csTotal()"></div>'+
     '<div class="field"><label class="f" for="cdate">Date</label><input type="date" id="cdate" value="'+draft.date+'" onchange="draft.date=this.value"></div>'+
     '<div class="field"><label class="f">Came in on</label><div class="seg" role="group"><button aria-pressed="'+(draft.ch==="dm")+'" onclick="draft.ch=\'dm\';render()">DM</button><button aria-pressed="'+(draft.ch==="group")+'" onclick="draft.ch=\'group\';render()">Group</button></div></div>'+
-    '<div class="section"><h2>Their menu</h2><p class="sub" style="margin:-4px 0 0">From the lunch list, at the standing price. Change a line\'s price if you agreed something else.</p>'+'<input type="search" class="search" placeholder="Search dishes" aria-label="Search dishes" oninput="filterDishes(this.value)">'+groups+
+    '<div class="section"><h2>Their menu</h2>'+'<input type="search" class="search" placeholder="Search dishes and batter" aria-label="Search dishes and batter" oninput="filterDishes(this.value)">'+groups+
     '<button class="btn secondary block" onclick="newItemSheet(\'lunch\',false)">New dish</button></div></main>';
   dock('<div class="tot num" style="align-self:center;min-width:84px"><span class="small muted" style="display:block">Total</span><b id="csTot" style="font-size:20px">'+rupee(total)+'</b></div><button class="btn primary" id="csSave" onclick="saveCustom()">'+(ev?"Save":"Save order")+'</button>');
   csTotal(); tabbar("home");
 }
 function stepper(fnPrefix,q){ return '<span class="step"><button aria-label="Less" '+(q?'':'disabled')+' onclick="'+fnPrefix+'-1)">−</button><span class="q">'+q+'</span><button aria-label="More" onclick="'+fnPrefix+'1)">+</button></span>'; }
-function csStep(ref,d){ var o=draft.lines[ref]||0, q=o+d, p=scalePrice(draft.price[ref],o,q);
+function csStep(ref,d){ var o=draft.lines[ref]||0, q=Math.round((o+d)*1000)/1000, p=scalePrice(draft.price[ref],o,q);
   if(q<=0) delete draft.lines[ref]; else draft.lines[ref]=q;
   if(p===null) delete draft.price[ref]; else draft.price[ref]=p; render(); }
 function csTotal(){
-  var fake={kind:"custom",items:S.menus.lunch.map(function(i){return {id:i.id,name:i.name,price:i.price};}),combos:[]};
+  var fake=customFake();
   var t=0; Object.keys(draft.lines).forEach(function(ref){ t+=linePrice(fake,{ref:ref,qty:draft.lines[ref],price:draft.price[ref]}); });
   var el=document.getElementById("csTot"); if(el) el.textContent=rupee(t);
   var b=document.getElementById("csSave"); if(b) b.disabled=!(draft.name.trim()&&Object.keys(draft.lines).length&&draft.date);
@@ -1370,7 +1432,9 @@ function csTotal(){
 function saveCustom(){
   var ev=draft.key!=="custom:new"?S.events[draft.key.split(":")[1]]:null;
   var refs=Object.keys(draft.lines);
-  var items=refs.map(function(ref){ var i=S.menus.lunch.filter(function(x){return x.id===ref;})[0]; return {id:i.id,name:i.name,group:i.group,price:i.price}; });
+  refs=refs.filter(function(ref){ return customMenuItem(ref); });
+  /* an item already on this order keeps its saved name, so editing an old order doesn't rename it */
+  var items=refs.map(function(ref){ var old=ev&&evItem(ev,ref); var m=customMenuItem(ref); if(old&&old.src===m.src) m.name=old.name; return m; });
   var lines=refs.map(function(ref){ return {ref:ref,qty:draft.lines[ref],price:draft.price[ref]!==undefined?draft.price[ref]:null}; });
   if(ev){ var o=ev.orders[0]; ev.date=draft.date; ev.items=items; o.name=draft.name.trim(); o.ch=draft.ch; o.lines=lines; }
   else { ev={id:uid(),kind:"custom",date:draft.date,status:"open",items:items,combos:[],createdAt:Date.now(),
@@ -1383,11 +1447,11 @@ function viewCustom(id){
   var o=ev.orders[0], kc=kitchenCount(ev).filter(function(c){return c.q;});
   $app.innerHTML=bar("Custom order",isPast(ev)?"#/history":"#/custom",'<a class="act" href="#/custom/setup?id='+ev.id+'">Edit</a>')+'<main class="page">'+
     '<h2 class="title" style="margin-top:6px">'+esc(o.name||"No name")+'</h2><p class="sub">'+relDate(ev.date)+(relDate(ev.date)!==fmtDate(ev.date)?" · "+fmtDate(ev.date):"")+' · '+(o.ch==="dm"?"DM":"Group")+'</p>'+
-    '<div class="section"><h2>To cook<span class="aside num">'+rupee(orderTotal(ev,o))+'</span></h2><div class="card pad count">'+kc.map(function(c){
+    '<div class="section"><h2>'+(kc.some(function(c){return c.it.src==="batter";})?"To prepare":"To cook")+'<span class="aside num">'+rupee(orderTotal(ev,o))+'</span></h2><div class="card pad count">'+kc.map(function(c){
       var ln=o.lines.filter(function(l){return l.ref===c.it.id;})[0];
-      return '<div class="ci"><div class="cn">'+esc(c.it.name)+'<div class="t2 num">'+rupee(linePrice(ev,ln))+'</div></div><div class="cv">'+c.q+'</div></div>';
+      return '<div class="ci"><div class="cn">'+esc(c.it.name)+'<div class="t2 num">'+rupee(linePrice(ev,ln))+'</div></div><div class="cv">'+(c.it.src==="batter"?kgLabel(c.q):c.q)+'</div></div>';
     }).join("")+'</div></div>'+
-    '<div class="section"><div class="list">'+orderRow(ev,o)+'</div>'+(customClosed(ev)?'<p class="hint">Delivered, so it\'s closed: it\'s off Home and counted in History.'+(o.paid?'':' Until it\'s paid, it stays under Unpaid.')+' Untick Delivered to reopen it.</p>':'')+'</div>'+
+    '<div class="section"><div class="list">'+orderRow(ev,o)+'</div>'+'</div>'+
     '<div class="section"><button class="btn danger" onclick="deleteCustom(\''+ev.id+'\')">Delete custom order</button></div></main>';
   tabbar(isPast(ev)?"history":"home");
 }
@@ -1437,7 +1501,7 @@ function drawOrder(){
     h+='<div class="section"><h2>Payment</h2><div class="card pad">'+(od.untracked?'<p class="sub" style="margin:0">Brought in from the old app without payment tracking.</p>':
       '<label class="check"><input type="checkbox" '+(od.paid?'checked':'')+' onchange="od.paid=this.checked;drawOrder()">Paid in full</label>')+
       (od.paid?'<div style="display:flex;align-items:center;gap:10px;margin-top:6px"><span class="grow">Change to give back</span><span class="money-in"><input type="number" inputmode="numeric" aria-label="Change to give back" value="'+(od.changeDue||"")+'" placeholder="0" oninput="od.changeDue=num(this.value)||0"></span></div>'+
-        (od.changeDue>0?'<label class="check"><input type="checkbox" '+(od.changeGiven?'checked':'')+' onchange="od.changeGiven=this.checked">Change given</label>':'<p class="hint">If they paid extra and will collect the change later.</p>'):'')+
+        (od.changeDue>0?'<label class="check"><input type="checkbox" '+(od.changeGiven?'checked':'')+' onchange="od.changeGiven=this.checked">Change given</label>':''):'')+
       '</div></div><div class="section"><button class="btn danger" onclick="deleteOrder()">Delete order</button></div>';
   }
   document.getElementById("odBody").innerHTML=h;
@@ -1539,7 +1603,7 @@ function viewMenu(kind,q){
   if(kind==="lunch") body=LUNCH_GROUPS.map(function(g){ var g2=items.filter(function(i){return i.group===g;}); return g2.length?'<div class="grouphead">'+g+' · '+g2.length+'</div><div class="list">'+g2.map(row).join("")+'</div>':""; }).join("");
   else body='<div class="list" style="margin-top:12px">'+items.map(row).join("")+'</div>';
   var unpriced=items.filter(function(i){ return (kind==="lunch"?i.price:i.rate)==null; }).length;
-  $app.innerHTML=bar(title,back)+'<main class="page"><p class="sub">'+items.length+' items'+(unpriced?' · '+unpriced+' with no price yet':'')+'. Changes here apply to new menus; menus already set keep their prices.</p>'+body+'</main>';
+  $app.innerHTML=bar(title,back)+'<main class="page"><p class="sub">'+items.length+' items'+(unpriced?' · '+unpriced+' with no price yet':'')+'</p>'+body+'</main>';
   dock('<button class="btn primary" onclick="newItemSheet(\''+kind+'\',false)">New item</button>');
   tabbar("home");
 }
@@ -1552,7 +1616,7 @@ function editItem(kind,id){
   b+='<div class="field"><label class="f">'+(kind==="batter"?"Price per kg":"Price")+'</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+(ni.price==null?"":ni.price)+'" oninput="ni.price=num(this.value)"></span></div>';
   if(kind==="batter"&&it.topping!=null) b+='<div class="field"><label class="f">Topping, per kilo started</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+it.topping+'" oninput="ni.topping=num(this.value)"></span></div>';
   if(kind==="drops") b+='<div class="field"><label class="f">Price for 2 (optional)</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+(it.pair==null?"":it.pair)+'" oninput="ni.pair=num(this.value)"></span></div>';
-  b+='<div class="section"><button class="btn danger" onclick="removeItem()">Remove from list</button><p class="hint">Menus and orders that already use it keep it.</p></div>';
+  b+='<div class="section"><button class="btn danger" onclick="removeItem()">Remove from list</button></div>';
   openSheet({title:"Edit item",short:true,body:b,foot:'<button class="btn primary" onclick="saveItemEdit()">Save</button>'});
 }
 function saveItemEdit(){
@@ -1698,7 +1762,7 @@ function lineCost(ev,ln){
     return miss.length?{c:null,items:miss}:{c:s*q};
   }
   var it=evItem(ev,ln.ref); if(!it) return {c:0};
-  var mk=menuKindOf(ev), cr=costRef(mk,it), u=cr.mid?unitCost(mk,cr.mid):null;
+  var mk=it.src==="batter"?"batter":menuKindOf(ev), cr=costRef(mk,it.src==="batter"?{id:it.id,name:it.base||it.name}:it), u=cr.mid?unitCost(mk,cr.mid):null;
   return u==null?{c:null,items:[{name:cr.name,mk:mk,mid:cr.mid}]}:{c:u*q*cr.f};
 }
 function monthReport(ym){
@@ -1759,7 +1823,7 @@ function viewCosts(){
 }
 function editOverhead(){
   openSheet({title:"Overhead",short:true,
-    body:'<div class="field"><label class="f" for="ohIn">Overhead on top of ingredients</label><span style="display:flex;align-items:center;gap:8px"><input type="number" inputmode="decimal" id="ohIn" style="width:100px;text-align:right" value="'+overhead()+'"><span>%</span></span><p class="ferr" id="ohErr" hidden></p><p class="hint">Covers spices, gas and labour. Every cost uses it.</p></div>',
+    body:'<div class="field"><label class="f" for="ohIn">Overhead on top of ingredients</label><span style="display:flex;align-items:center;gap:8px"><input type="number" inputmode="decimal" id="ohIn" style="width:100px;text-align:right" value="'+overhead()+'"><span>%</span></span><p class="ferr" id="ohErr" hidden></p></div>',
     foot:'<button class="btn primary" onclick="saveOverhead()">Save</button>'});
 }
 function saveOverhead(){ var v=num(document.getElementById("ohIn").value); if(v==null||v<0){ var e=document.getElementById("ohErr"); e.textContent="Enter a percentage, 0 or more."; e.hidden=false; return; } costs().overhead=v; save(); closeSheet(); render(); toast("Overhead "+v+"%"); }
@@ -1813,7 +1877,7 @@ function viewRecipe(rid,kind,it,back){
     '<div class="section"><h2>Ingredients</h2><div class="card pad" id="rdLines">'+rdLinesHtml()+'</div>'+
       '<p class="ferr" id="rdErr" hidden></p><div class="btnrow"><button class="btn secondary" onclick="addRecipeLine()">Add ingredient</button></div></div>'+
     '<div class="section"><h2>Makes</h2><div style="display:flex;align-items:center;gap:10px"><input type="number" inputmode="decimal" id="rdMakes" style="width:110px;text-align:right" value="'+(rd.makes==null?"":rd.makes)+'" oninput="rd.makes=num(this.value);rdSum()" aria-label="How much it makes"><span>'+rd.unit+'</span></div>'+
-      '<p class="hint">How much this '+(rd.unit==="portions"?"pot":"batch")+' gives you. Cost per '+MAKES_WORD[rd.unit]+' is the total divided by this.</p></div>'+
+      '</div>'+
     '<div class="section"><h2>Cost</h2><div id="rdSum">'+rdSumHtml(kind,it)+'</div></div>'+
     (!rd.isNew?'<div class="section"><button class="btn danger" onclick="removeRecipe()">'+"Remove this recipe"+'</button></div>':'')+
     '</main>';
@@ -1881,7 +1945,7 @@ function pickIng(id){ rd.lines.push({ing:id,qty:null}); closeSheet(); render(); 
 /* ---------- ingredients ---------- */
 function viewIngredients(){
   var items=costs().ings.slice().sort(function(a,b){return a.name.localeCompare(b.name);});
-  $app.innerHTML=bar("Ingredients","#/costs")+'<main class="page"><p class="sub">What you pay for each. Change a price here and every recipe using it updates.</p>'+
+  $app.innerHTML=bar("Ingredients","#/costs")+'<main class="page">'+
     (items.length?ingGroups(items).map(function(gr){ return '<div class="section"><h2>'+gr.label+'<span class="aside num">'+gr.items.length+'</span></h2><div class="list">'+gr.items.map(function(g){
       var used=costs().recipes.filter(function(r){return r.kind==="item"&&r.lines.some(function(l){return l.ing===g.id;});}).length;
       return '<button class="row" onclick="ingSheet(\''+g.id+'\')"><span class="grow"><span class="t1" style="display:block">'+esc(g.name)+'</span><span class="t2" style="display:block">'+(used?"In "+plural(used,"recipe"):"Not in a recipe yet")+'</span></span><span class="val num">'+(g.price==null||g.price===""?'<span class="pill warn">No price</span>':rupee(g.price)+' <span class="small muted">'+ingPriceText(g).replace(/^\S+ /,"")+'</span>')+'</span>'+I.chev+'</button>';
@@ -1899,9 +1963,9 @@ function ingSheet(id,forRecipe){
     '<div class="field"><label class="f" for="iePrice">What you pay</label><span style="display:flex;gap:8px;align-items:center"><span class="money-in"><input type="number" inputmode="decimal" id="iePrice" style="width:120px" value="'+(ie.price==null?"":ie.price)+'" oninput="ie.price=num(this.value)"></span>'+
       /* once in a recipe the amounts there are fixed in g, ml or pieces, so only units counted the same way are offered */
       '<select id="ieUnit" style="width:auto;flex:1" onchange="ie.unit=this.value;document.getElementById(\'iePackF\').hidden=this.value!==\'pack\'" aria-label="Per">'+Object.keys(ING_UNITS).filter(function(u){return !inUse||ING_UNITS[u].amt===ING_UNITS[ie.unit].amt;}).map(function(u){return '<option value="'+u+'" '+(u===ie.unit?'selected':'')+'>'+ING_UNITS[u].per+'</option>';}).join("")+'</select></span>'+
-      '<p class="ferr" id="ieErr" hidden></p><p class="hint">Leave it blank if you don\'t know yet. Recipes using it will say so.'+(inUse?' It\'s in '+plural(inUse,"recipe")+', so amounts there stay in '+ING_UNITS[ie.unit].amt+'.':'')+'</p></div>'+
-    '<div class="field" id="iePackF"'+(ie.unit==="pack"?'':' hidden')+'><label class="f" for="iePack">Pieces in a pack</label><input type="number" inputmode="numeric" id="iePack" style="width:120px;text-align:right" value="'+(ie.pack==null?"":ie.pack)+'" oninput="ie.pack=num(this.value)"><p class="ferr" id="iePackErr" hidden></p><p class="hint">Recipes use it by the piece. A pack of 20 at ₹60 costs ₹3 a piece.</p></div>'+
-    (g?'<div class="section"><button class="btn danger" onclick="removeIng()">Remove ingredient</button><p class="hint">It comes out of every recipe that uses it.</p></div>':'');
+      '<p class="ferr" id="ieErr" hidden></p></div>'+
+    '<div class="field" id="iePackF"'+(ie.unit==="pack"?'':' hidden')+'><label class="f" for="iePack">Pieces in a pack</label><input type="number" inputmode="numeric" id="iePack" style="width:120px;text-align:right" value="'+(ie.pack==null?"":ie.pack)+'" oninput="ie.pack=num(this.value)"><p class="ferr" id="iePackErr" hidden></p></div>'+
+    (g?'<div class="section"><button class="btn danger" onclick="removeIng()">Remove ingredient</button></div>':'');
   if(sheetOpen) closeSheet(true);
   openSheet({title:g?"Edit ingredient":"New ingredient",short:true,body:b,onclose:ie.fromPick&&rd?addRecipeLine:null,foot:'<button class="btn primary" id="ieSave" '+(ie.name.trim()?'':'disabled')+' onclick="saveIng()">'+(g?"Save":"Add")+'</button>'});
   if(!g) setTimeout(function(){ var n=document.getElementById("ieName"); if(n) n.focus(); },280);
@@ -1943,13 +2007,13 @@ function viewMonth(q){
   var missHtml=miss.length?'<div class="section"><h2>Not costed yet<span class="aside num">'+rupee(t.unc)+' of sales</span></h2><div class="list" id="notCosted">'+miss.map(function(x){
     var inner='<span class="grow"><span class="t1" style="display:block">'+esc(x.name)+'</span><span class="t2" style="display:block">'+({lunch:"Lunch",batter:"Batter",drops:"Drops"}[x.mk])+(x.mid?' · tap to add its recipe':' · no longer on the menu')+'</span></span><span class="amt num">'+rupee(x.rev)+'</span>';
     return x.mid?'<a class="row" href="#/costs/item/'+x.mk+'/'+x.mid+'?back=month:'+ym+'">'+inner+I.chev+'</a>':'<div class="row">'+inner+'</div>';
-  }).join("")+'</div><p class="hint">These sales are left out of profit until each item has a recipe.</p></div>':'';
+  }).join("")+'</div></div>':'';
   $app.innerHTML=bar("Monthly report","#/costs")+'<main class="page">'+
     '<div style="display:flex;align-items:center;gap:8px;margin-top:4px"><button class="btn secondary icon" aria-label="Previous month" onclick="go(\'#/costs/month?m='+addMonths(ym,-1)+'\')">'+I.back+'</button>'+
       '<h2 class="title" style="flex:1;text-align:center;font-size:20px">'+monthName(ym)+'</h2>'+
       '<button class="btn secondary icon" aria-label="Next month" '+(ym>=thisM?'disabled':'')+' onclick="go(\'#/costs/month?m='+addMonths(ym,1)+'\')"><span style="display:flex;transform:scaleX(-1)">'+I.back+'</span></button></div>'+
     '<div class="section"><div class="card strip num"><div><div class="lab">Revenue</div><div class="v money">'+rupee(t.rev)+'</div></div><div><div class="lab">Cost</div><div class="v">'+rupee(t.cost)+'</div></div><div><div class="lab">Profit</div><div class="v money'+(profit<0?' neg':'')+'">'+rupee(profit)+'</div></div></div>'+
-      '<p class="hint">Revenue is what every order was worth, paid or not. Costs use today\'s ingredient prices and '+overhead()+'% overhead.</p></div>'+
+      '</div>'+
     missHtml+
     '<div class="section"><h2>By category</h2>'+(catRows?'<div class="list">'+catRows+'</div>':'<p class="empty">No orders this month.</p>')+'</div></main>';
   tabbar("costs");
@@ -2001,13 +2065,11 @@ function viewHistory(q){
   /* an order with no date has no month to sit in, so it shows under this one rather than vanishing */
   var past=events().filter(isPast).filter(function(e){return e.date?e.date.slice(0,7)===ym:ym===todayKey().slice(0,7);}).sort(function(a,b){return byDate(b,a);});
   var og=owedGroups(), ch=changeRows();
-  var owedHtml=og.length?og.map(function(g){
-    return '<div class="card" style="margin-top:8px"><div class="pad" style="display:flex;align-items:baseline;gap:10px;padding-bottom:4px"><span style="font-weight:500;flex:1">'+esc(g.name)+'</span><span class="amt num" style="font-weight:700">'+rupee(g.total)+'</span></div>'+
-      g.rows.map(function(r){
-        return '<div class="row"><a class="grow" href="'+evRoute(r.ev)+'" style="color:inherit;text-decoration:none"><span class="t1 small" style="display:block;font-weight:400">'+esc(evLabel(r.ev))+'</span><span class="t2" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(orderWhat(r.ev,r.o))+'</span></a>'+
-          '<span class="val num small">'+rupee(r.t)+'</span><button class="chip unpaid" onclick="togglePaid(\''+r.ev.id+'\',\''+r.o.id+'\')">Mark paid</button></div>';
-      }).join("")+'</div>';
-  }).join(""):'<p class="empty">Nobody owes anything.</p>';
+  /* one line a person: who, how much, their latest unpaid order; tap for the rest */
+  var owedHtml=og.length?'<div class="list" style="margin-top:8px">'+og.map(function(g){
+    var last=g.rows[g.rows.length-1];
+    return '<a class="row" href="#/owed/'+encodeURIComponent(owedKey(g.name))+'"><span class="grow"><span class="t1" style="display:block">'+esc(g.name)+'</span><span class="t2" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(owedLabel(last.ev))+(g.rows.length>1?' +'+(g.rows.length-1)+' more':'')+'</span></span><span class="amt num">'+rupee(g.total)+'</span>'+I.chev+'</a>';
+  }).join("")+'</div>':'<p class="empty">Nobody owes anything.</p>';
   var chHtml=ch.length?'<div class="list">'+ch.map(function(r){
     return '<div class="row"><span class="grow"><span class="t1" style="display:block">'+esc(r.o.name||"No name")+'</span><span class="t2" style="display:block">'+esc(evLabel(r.ev))+'</span></span><span class="val num" style="font-weight:500">'+rupee(r.o.changeDue)+'</span><button class="chip" onclick="giveChange(\''+r.ev.id+'\',\''+r.o.id+'\')">Given</button></div>';
   }).join("")+'</div>':'<p class="empty">No change owed to anyone.</p>';
