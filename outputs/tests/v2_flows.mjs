@@ -390,20 +390,26 @@ async function customFlow(browser) {
   await page.fill('#cname', 'Lakshmi');
   await page.fill('#cdate', '2026-10-26');   // a Monday is fine for custom
   const rice = await menuId(page, 'lunch', 'Rice'), ras = await menuId(page, 'lunch', 'Tomato Rasam');
-  for (let i = 0; i < 4; i++) await page.click(`button[onclick="csStep('${rice}',1)"]`);
-  for (let i = 0; i < 4; i++) await page.click(`button[onclick="csStep('${ras}',1)"]`);
+  ok('custom: save is off until items are added', await page.isDisabled('#csSave'));
+  const pick = async (names) => { await page.click('main >> text=/^Add (items|or remove items)$/'); await page.waitForTimeout(350);
+    for (const n of names) await page.locator('.sheet .pick').filter({ has: page.locator('.nm', { hasText: new RegExp('^' + n + '$') }) }).locator('input[type=checkbox]').check();
+    await page.click('#cpkDone'); await page.waitForTimeout(350); };
+  await pick(['Rice', 'Tomato Rasam']);
+  ok('custom: picked items come in at 1 each', (await page.textContent('#csTot')).includes('80'));
+  for (let i = 0; i < 3; i++) await page.click(`button[onclick="csStep('${rice}',1)"]`);
+  for (let i = 0; i < 3; i++) await page.click(`button[onclick="csStep('${ras}',1)"]`);
   await page.waitForTimeout(100);
   ok('custom total 320 (4×30 + 4×50)', (await page.textContent('#csTot')).includes('320'));
   { const bp = await menuId(page, 'lunch', 'Beetroot Palya');
     await ev(page, (id) => { S.menus.lunch.filter(i => i.id === id)[0].price = null; render(); }, bp);
-    await page.click(`button[onclick="csStep('${bp}',1)"]`);
-    await page.locator('.pick', { hasText: 'Beetroot Palya' }).locator('input[aria-label="Line price"]').fill('50');
+    await pick(['Beetroot Palya']);
+    await page.locator('.pick', { hasText: 'Beetroot Palya' }).locator('input[aria-label^="Line price"]').fill('50');
     ok('a typed line price adds to the total', (await page.textContent('#csTot')).includes('370'), await page.textContent('#csTot'));
     await page.click(`button[onclick="csStep('${bp}',1)"]`);
-    const v = await page.locator('.pick', { hasText: 'Beetroot Palya' }).locator('input[aria-label="Line price"]').inputValue();
+    const v = await page.locator('.pick', { hasText: 'Beetroot Palya' }).locator('input[aria-label^="Line price"]').inputValue();
     ok('tapping + keeps a typed price and scales it (2 × ₹50)', v === '100' && (await page.textContent('#csTot')).includes('420'), v + ' ' + await page.textContent('#csTot'));
     await page.click(`button[onclick="csStep('${bp}',-1)"]`); await page.click(`button[onclick="csStep('${bp}',-1)"]`);
-    ok('taking it off brings the total back', (await page.textContent('#csTot')).includes('320')); }
+    ok('taking it down to nothing removes it and brings the total back', (await page.textContent('#csTot')).includes('320') && (await page.locator('main .pick', { hasText: 'Beetroot Palya' }).count()) === 0); }
   await shot(page, '18-custom-setup');
   await page.click('#csSave');
   ok('custom order saved on a Monday, lunch untouched', await ev(page, () => events('custom').length === 1 && events('lunch').length === 0 && !S.holidays['2026-10-26']));

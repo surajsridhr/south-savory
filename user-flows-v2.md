@@ -19,7 +19,7 @@ The app does four things: **create the menu, take orders, mark delivery, settle.
 
 ## Menu lists
 
-Every category has its own menu list: lunch, batter, drops. Custom orders pick from the lunch list and, since 16 Dec, the batter list (by the kg, in 250 g steps, at the batter rate; costed from the batter recipe).
+Every category has its own menu list: lunch, batter, drops. Custom orders pick from the lunch list and, since 16 Dec, the batter list (by weight, with the batter order sheet’s ½ kg / ¾ kg / 1 kg / Other weight buttons, at the batter rate; costed from the batter recipe).
 
 - A new item (name + price) can be added from **two places**: while setting a day's menu (saved to the list in the same step), or from the menu list itself.
 - Starting lists are pulled from the old app's items and sorted into categories. They are not exhaustive; add more any time.
@@ -117,7 +117,7 @@ Several drops can run at once and never mix. **No rigid shape** — a drop can b
 One customer, their own curated menu, charged per item. They usually come a couple of days ahead.
 
 **Create**
-- Customer name → date → pick items from the lunch menu list → quantity.
+- Customer name → date → DM or group → **Add items** opens a picker (every lunch dish by group, then batter; tick, Done) → back on the order, set quantities: a stepper for dishes, weight buttons (½ kg, ¾ kg, 1 kg, other) for batter. (Changed 16 Dec to match setting a day's menu.)
 - Prices start at the **standing lunch price**; edit any line if needed (rare).
 
 **Orders**

@@ -1378,50 +1378,87 @@ function viewCustomList(){
 /* a custom order can take lunch dishes and batter; batter lines are by the kg at the batter list's rate */
 function customMenuItem(ref){
   var i=S.menus.lunch.filter(function(x){return x.id===ref;})[0]; if(i) return {id:i.id,name:i.name,group:i.group,price:i.price};
-  var b=S.menus.batter.filter(function(x){return x.id===ref;})[0]; if(b) return {id:b.id,name:b.name+" batter",price:b.rate,unit:"kg",src:"batter",base:b.name};
+  var b=S.menus.batter.filter(function(x){return x.id===ref;})[0]; if(b) return {id:b.id,name:b.name,price:b.rate,unit:"kg",src:"batter",base:b.name};   /* the batter list's own name: it can hold chutney too */
   return null;
 }
 function customFake(){ return {kind:"custom",items:S.menus.lunch.map(function(i){return {id:i.id,name:i.name,price:i.price};}).concat(S.menus.batter.map(function(b){return {id:b.id,name:b.name,price:b.rate,unit:"kg",src:"batter"};})),combos:[]}; }
-function kgStepper(ref,q){ return '<span class="step"><button aria-label="Less" '+(q?'':'disabled')+' onclick="csStep(\''+ref+'\',-0.25)">−</button><span class="q" style="min-width:58px">'+(q?kgLabel(q):"0")+'</span><button aria-label="More" onclick="csStep(\''+ref+'\',0.25)">+</button></span>'; }
+function csAddW(ref,kg){
+  if(kg===null){ var v=prompt("Weight in kg (for example 1.5 or 0.3)"); kg=num(v); if(!kg||kg<=0) return; }
+  var o=draft.lines[ref]||0; csSetKg(ref,o+kg);
+}
+function csSetKg(ref,v){
+  var o=draft.lines[ref]||0, kg=Math.round((num(v)||0)*1000)/1000;
+  if(kg<=0){ delete draft.lines[ref]; delete draft.price[ref]; }   /* the batter stays on the order, waiting for a weight */
+  else { var p=scalePrice(draft.price[ref],o,kg); draft.lines[ref]=kg; if(p===null) delete draft.price[ref]; else draft.price[ref]=p; }
+  render();
+}
+/* a custom order: who and when first, then Add items picks what they want (like setting a day's menu),
+   then the quantities are set here: a count for dishes, a weight for batter */
 function viewCustomSetup(q){
   var ev=q.id?S.events[q.id]:null;
   var key="custom:"+(q.id||"new");
   if(!draft||draft.key!==key){
     var o=ev&&ev.orders[0];
-    draft={key:key,kind:"custom",name:o?o.name:"",ch:o?o.ch:"dm",date:ev?ev.date:(q.d||addDays(todayKey(),2)),lines:{},price:{}};
-    if(ev){ o.lines.forEach(function(l){ draft.lines[l.ref]=l.qty; if(l.price!=null) draft.price[l.ref]=l.price; }); }
+    draft={key:key,kind:"custom",name:o?o.name:"",ch:o?o.ch:"dm",date:ev?ev.date:(q.d||addDays(todayKey(),2)),lines:{},price:{},sel:[]};
+    if(ev){ o.lines.forEach(function(l){ if(!customMenuItem(l.ref)) return; draft.sel.push(l.ref); draft.lines[l.ref]=l.qty; if(l.price!=null) draft.price[l.ref]=l.price; }); }
   }
   var fake=customFake();
-  var total=0; Object.keys(draft.lines).forEach(function(ref){ total+=linePrice(fake,{ref:ref,qty:draft.lines[ref],price:draft.price[ref]}); });
-  var groups=LUNCH_GROUPS.map(function(g){
-    var items=S.menus.lunch.filter(function(i){return i.group===g;}).sort(function(a,b){ var qa=draft.lines[a.id]?0:1,qb=draft.lines[b.id]?0:1; return qa-qb||a.name.localeCompare(b.name); });
-    if(!items.length) return "";
-    return '<div class="sgroup"><div class="grouphead">'+g+'</div><div class="list">'+items.map(function(it){
-      var qn=draft.lines[it.id]||0, lp=linePrice(fake,{ref:it.id,qty:qn,price:draft.price[it.id]});
-      return '<div class="pick wrap" data-name="'+esc(normName(it.name))+'"><span class="grow"><span class="nm">'+esc(it.name)+'</span><span class="meta" style="display:block">'+(it.price==null?"No price":rupee(it.price)+" each")+'</span></span>'+
-        stepper("csStep('"+it.id+"',",qn)+
-        (qn?'<div class="lp">Line price <span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price" value="'+lp+'" oninput="draft.price[\''+it.id+'\']=num(this.value);csTotal()"></span></div>':'')+'</div>';
-    }).join("")+'</div></div>';
+  draft.sel=draft.sel.filter(function(ref){ return customMenuItem(ref); });
+  var dishes=draft.sel.filter(function(ref){ return !customMenuItem(ref).src; }).sort(function(a,b){ var x=customMenuItem(a), y=customMenuItem(b); return LUNCH_GROUPS.indexOf(x.group)-LUNCH_GROUPS.indexOf(y.group); });
+  var batters=draft.sel.filter(function(ref){ return customMenuItem(ref).src==="batter"; });
+  var dishHtml=dishes.map(function(ref){
+    var it=customMenuItem(ref), qn=draft.lines[ref]||0, lp=linePrice(fake,{ref:ref,qty:qn,price:draft.price[ref]});
+    return '<div class="pick wrap"><span class="grow"><span class="nm">'+esc(it.name)+'</span><span class="meta" style="display:block">'+(it.price==null?"No price":rupee(it.price)+" each")+'</span></span>'+
+      stepper("csStep('"+ref+"',",qn)+
+      '<div class="lp">Line price <span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price for '+esc(it.name)+'" value="'+lp+'" oninput="draft.price[\''+ref+'\']=num(this.value);csTotal()"></span></div></div>';
   }).join("");
-  var bat=S.menus.batter.slice().sort(function(a,b){ var qa=draft.lines[a.id]?0:1,qb=draft.lines[b.id]?0:1; return qa-qb||a.name.localeCompare(b.name); });
-  if(bat.length) groups+='<div class="sgroup"><div class="grouphead">Batter</div><div class="list">'+bat.map(function(it){
-      var qn=draft.lines[it.id]||0, lp=linePrice(fake,{ref:it.id,qty:qn,price:draft.price[it.id]});
-      return '<div class="pick wrap" data-name="'+esc(normName(it.name+" batter"))+'"><span class="grow"><span class="nm">'+esc(it.name)+'</span><span class="meta" style="display:block">'+(it.rate==null?"No price":rupee(it.rate)+" per kg")+'</span></span>'+
-        kgStepper(it.id,qn)+
-        (qn?'<div class="lp">Line price <span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price" value="'+lp+'" oninput="draft.price[\''+it.id+'\']=num(this.value);csTotal()"></span></div>':'')+'</div>';
-    }).join("")+'</div></div>';
+  /* batter is picked by weight, the same way as on the batter order sheet */
+  var batHtml=batters.map(function(ref){
+    var it=customMenuItem(ref), qn=draft.lines[ref]||0, lp=linePrice(fake,{ref:ref,qty:qn,price:draft.price[ref]});
+    return '<div class="pick" style="display:block"><div style="display:flex;align-items:baseline;gap:8px"><span class="nm grow">'+esc(it.name)+'</span><span class="meta num">'+(it.price==null?"No price":rupee(it.price)+"/kg")+'</span><button class="x" style="margin-left:0;align-self:center" aria-label="Remove '+esc(it.name)+'" onclick="csRemove(\''+ref+'\')">'+I.x+'</button></div>'+
+      '<div class="wchips">'+[0.5,0.75,1].map(function(kg){return '<button class="chip" onclick="csAddW(\''+ref+'\','+kg+')">'+kgLabel(kg)+'</button>';}).join("")+'<button class="chip" onclick="csAddW(\''+ref+'\',null)">Other weight</button></div>'+
+      (qn?'<div class="wline" style="margin-top:6px"><span class="kg"><input type="number" inputmode="decimal" step="0.05" min="0" aria-label="Weight in kg" value="'+qn+'" onchange="csSetKg(\''+ref+'\',this.value)"> <span class="small muted">kg</span></span>'+
+        '<span style="margin-left:auto" class="money-in"><input type="number" inputmode="numeric" aria-label="Line price for '+esc(it.name)+'" value="'+lp+'" oninput="draft.price[\''+ref+'\']=num(this.value);csTotal()"></span></div>':'')+'</div>';
+  }).join("");
+  var n=draft.sel.length;
   $app.innerHTML=bar(ev?"Edit custom order":"New custom order",ev?"#/custom/"+ev.id:"#/custom")+'<main class="page">'+
     '<div class="field"><label class="f" for="cname">Customer name</label><input type="text" id="cname" autocomplete="off" autocapitalize="words" value="'+esc(draft.name)+'" oninput="draft.name=this.value;csTotal()"></div>'+
     '<div class="field"><label class="f" for="cdate">Date</label><input type="date" id="cdate" value="'+draft.date+'" onchange="draft.date=this.value"></div>'+
     '<div class="field"><label class="f">Came in on</label><div class="seg" role="group"><button aria-pressed="'+(draft.ch==="dm")+'" onclick="draft.ch=\'dm\';render()">DM</button><button aria-pressed="'+(draft.ch==="group")+'" onclick="draft.ch=\'group\';render()">Group</button></div></div>'+
-    '<div class="section"><h2>Their menu</h2>'+'<input type="search" class="search" placeholder="Search dishes and batter" aria-label="Search dishes and batter" oninput="filterDishes(this.value)">'+groups+
-    '<button class="btn secondary block" onclick="newItemSheet(\'lunch\',false)">New dish</button></div></main>';
-  dock('<div class="tot num" style="align-self:center;min-width:84px"><span class="small muted" style="display:block">Total</span><b id="csTot" style="font-size:20px">'+rupee(total)+'</b></div><button class="btn primary" id="csSave" onclick="saveCustom()">'+(ev?"Save":"Save order")+'</button>');
+    '<div class="section"><h2>Items'+(n?'<span class="aside num">'+n+'</span>':'')+'</h2>'+
+      (dishHtml?'<div class="list">'+dishHtml+'</div>':'')+
+      (batHtml?'<div class="list"'+(dishHtml?' style="margin-top:16px"':'')+'>'+batHtml+'</div>':'')+
+      (n?'':'<p class="empty">No items yet.</p>')+
+      '<button class="btn secondary block" style="margin-top:16px" onclick="csPick()">'+(n?"Add or remove items":"Add items")+'</button></div></main>';
+  dock('<div class="tot num" style="align-self:center;min-width:84px"><span class="small muted" style="display:block">Total</span><b id="csTot" style="font-size:20px">'+rupee(0)+'</b></div><button class="btn primary" id="csSave" onclick="saveCustom()">'+(ev?"Save":"Save order")+'</button>');
   csTotal(); tabbar("home");
 }
+/* the item picker: every lunch dish by group, then batter; ticks are kept only on Done */
+var cpk=null;
+function csPick(){
+  cpk={on:{}}; draft.sel.forEach(function(r){ cpk.on[r]=true; });
+  var row=function(id,name,meta){ return '<div class="pick" data-name="'+esc(normName(name))+'"><label class="check grow" style="min-height:0;padding:0"><input type="checkbox" '+(cpk.on[id]?'checked':'')+' onchange="if(this.checked)cpk.on[\''+id+'\']=true;else delete cpk.on[\''+id+'\'];csPickCount()"><span class="grow"><span class="nm">'+esc(name)+'</span></span></label><span class="val muted num">'+meta+'</span></div>'; };
+  var body='<input type="search" class="search" placeholder="Search dishes and batter" aria-label="Search dishes and batter" oninput="filterDishes(this.value)">'+
+    LUNCH_GROUPS.map(function(g){ var items=S.menus.lunch.filter(function(i){return i.group===g;}).sort(function(a,b){return a.name.localeCompare(b.name);}); if(!items.length) return '';
+      return '<div class="sgroup"><div class="grouphead">'+g+'</div><div class="list">'+items.map(function(it){ return row(it.id,it.name,it.price==null?"No price":rupee(it.price)); }).join("")+'</div></div>'; }).join("")+
+    (S.menus.batter.length?'<div class="sgroup"><div class="grouphead">Batter</div><div class="list">'+S.menus.batter.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(it){ return row(it.id,it.name,it.rate==null?"No price":rupee(it.rate)+"/kg"); }).join("")+'</div></div>':'')+
+    '<button class="btn secondary block" style="margin-top:16px" onclick="csNewDish()">New dish</button>';
+  openSheet({title:"Add items",body:body,foot:'<button class="btn primary" id="cpkDone" onclick="csPickDone()">Done</button>'});
+  csPickCount();
+}
+function csPickCount(){ var b=document.getElementById("cpkDone"), k=Object.keys(cpk.on).length; if(b) b.textContent=k?"Done · "+plural(k,"item"):"Done"; }
+function csPickDone(){
+  var keep=draft.sel.filter(function(r){ return cpk.on[r]; });
+  draft.sel.forEach(function(r){ if(!cpk.on[r]){ delete draft.lines[r]; delete draft.price[r]; } });
+  Object.keys(cpk.on).forEach(function(r){ if(keep.indexOf(r)<0){ keep.push(r); var it=customMenuItem(r); if(it&&!it.src) draft.lines[r]=1; } });
+  draft.sel=keep; cpk=null; closeSheet(); render();
+}
+/* a new dish made from the picker keeps what's ticked so far and comes in ticked */
+function csNewDish(){ csPickDone(); newItemSheet("lunch",true); }
+function csRemove(ref){ draft.sel=draft.sel.filter(function(r){return r!==ref;}); delete draft.lines[ref]; delete draft.price[ref]; render(); }
 function stepper(fnPrefix,q){ return '<span class="step"><button aria-label="Less" '+(q?'':'disabled')+' onclick="'+fnPrefix+'-1)">−</button><span class="q">'+q+'</span><button aria-label="More" onclick="'+fnPrefix+'1)">+</button></span>'; }
 function csStep(ref,d){ var o=draft.lines[ref]||0, q=Math.round((o+d)*1000)/1000, p=scalePrice(draft.price[ref],o,q);
-  if(q<=0) delete draft.lines[ref]; else draft.lines[ref]=q;
+  if(q<=0){ csRemove(ref); return; } draft.lines[ref]=q;
   if(p===null) delete draft.price[ref]; else draft.price[ref]=p; render(); }
 function csTotal(){
   var fake=customFake();
@@ -1431,8 +1468,7 @@ function csTotal(){
 }
 function saveCustom(){
   var ev=draft.key!=="custom:new"?S.events[draft.key.split(":")[1]]:null;
-  var refs=Object.keys(draft.lines);
-  refs=refs.filter(function(ref){ return customMenuItem(ref); });
+  var refs=draft.sel.filter(function(ref){ return draft.lines[ref]>0&&customMenuItem(ref); });
   /* an item already on this order keeps its saved name, so editing an old order doesn't rename it */
   var items=refs.map(function(ref){ var old=ev&&evItem(ev,ref); var m=customMenuItem(ref); if(old&&old.src===m.src) m.name=old.name; return m; });
   var lines=refs.map(function(ref){ return {ref:ref,qty:draft.lines[ref],price:draft.price[ref]!==undefined?draft.price[ref]:null}; });
@@ -1585,6 +1621,7 @@ function saveNewItem(){
     if(draft.kind==="lunch"){ draft.sel[id]=true; draft.price[id]=item.price; }
     if(draft.kind==="batter"){ draft.sel[id]=true; draft.rate[id]=item.rate; draft.top[id]=item.topping; }
     if(draft.kind==="drop") draft.items.push({id:id,name:nm,unit:item.unit,rate:item.rate,pair:item.pair});
+    if(draft.kind==="custom"&&ni.kind==="lunch"){ draft.sel.push(id); draft.lines[id]=1; }
   }
   save(); closeSheet(); render(); toast(nm+" added");
 }
