@@ -118,6 +118,8 @@ One customer, their own curated menu, charged per item. They usually come a coup
 
 **Create**
 - Customer name → date → DM or group → **Add items** opens a picker (every lunch dish by group, then batter; tick, Done) → back on the order, set quantities: a stepper for dishes, weight buttons (½ kg, ¾ kg, 1 kg, other) for batter. (Changed 16 Dec to match setting a day's menu.)
+- Chutney (a side) can go by portions or by the kg on a custom order; by the kg the line price is typed.
+- **Condiments** (rasam powder, vangi bath powder, chutney powder…) are their own group, priced per kg, picked by weight (250 g, ½ kg, 1 kg, other). Only on custom orders; never on a lunch day. Made with "New condiment" in the picker, edited in the lunch menu list. (Added 17 Dec.)
 - Prices start at the **standing lunch price**; edit any line if needed (rare).
 
 **Orders**

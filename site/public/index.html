@@ -207,6 +207,8 @@ input:focus{outline:2px solid var(--hue);outline-offset:-1px;border-color:transp
 .lp{width:100%;display:flex;justify-content:flex-end;align-items:center;gap:8px;padding-top:6px;font-size:var(--fs-small);color:var(--muted)}
 .search{margin:4px 0 0}
 .grouphead{font-size:var(--fs-small);color:var(--muted);padding:16px 2px 6px}
+/* in a long sheet the group name stays at the top while its items scroll under it */
+.sb .grouphead{position:sticky;top:-5px;z-index:2;background:var(--ground);margin:0 calc(-1*var(--pad));padding:12px calc(var(--pad) + 2px) 8px}
 .wchips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .wline{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--rule);flex-wrap:wrap}
 .wline:first-child{border-top:0}
@@ -509,6 +511,13 @@ function normName(s){ return String(s||"").trim().replace(/\s+/g," ").toLowerCas
 function num(v){ if(v===""||v===null||v===undefined) return null; var n=Number(v); return isFinite(n)?n:null; }
 var LUNCH_GROUPS=["Curries","Palyas","Rice items","Ragi ball and menthya ball","Chapathi","Sides","Sweets"];
 var UNIT_LABEL={kg:"per kg",piece:"per piece",portion:"per portion"};
+/* condiments (rasam powder and the like) sit on the lunch list under their own group, priced per kg;
+   they are only for custom orders, so they never show when setting a lunch day */
+var COND="Condiments";
+function isCond(it){ return it&&it.group===COND; }
+/* chutney is a side by the portion, and on a custom order it can also go by the kg */
+function kgAble(it){ return it&&it.group==="Sides"&&/chutney/i.test(it.name); }
+var KGSUF="@kg";
 
 /* ---------- state ---------- */
 var S=store.load();
@@ -737,7 +746,7 @@ function orderWhat(ev,o){
     }
     var it=evItem(ev,ln.ref); var nm=it?it.name:"Item";
     if(ev.kind==="batter") parts.push(nm+" "+kgLabel(q)+(ln.top?" with topping":""));
-    else if(it&&it.src==="batter") parts.push(nm+" "+kgLabel(q));
+    else if(it&&it.src) parts.push(nm+" "+kgLabel(q));
     else if(ev.kind==="drop"&&it&&it.unit==="kg") parts.push(nm+" "+kgLabel(q));
     else parts.push((q>1||ev.kind==="drop"?q+" ":"")+nm+(it&&it.unit==="portion"?(q>1?" portions":" portion"):""));
   });
@@ -1377,11 +1386,17 @@ function viewCustomList(){
 }
 /* a custom order can take lunch dishes and batter; batter lines are by the kg at the batter list's rate */
 function customMenuItem(ref){
-  var i=S.menus.lunch.filter(function(x){return x.id===ref;})[0]; if(i) return {id:i.id,name:i.name,group:i.group,price:i.price};
+  ref=String(ref);
+  if(ref.slice(-KGSUF.length)===KGSUF){ var base=ref.slice(0,-KGSUF.length), k=S.menus.lunch.filter(function(x){return x.id===base;})[0];
+    return k?{id:ref,name:k.name,group:k.group,price:null,unit:"kg",src:"kg",base:k.name}:null; }   /* no price per kg is saved: the line price is typed */
+  var i=S.menus.lunch.filter(function(x){return x.id===ref;})[0];
+  if(i&&isCond(i)) return {id:i.id,name:i.name,group:i.group,price:i.price,unit:"kg",src:"cond"};
+  if(i) return {id:i.id,name:i.name,group:i.group,price:i.price};
   var b=S.menus.batter.filter(function(x){return x.id===ref;})[0]; if(b) return {id:b.id,name:b.name,price:b.rate,unit:"kg",src:"batter",base:b.name};   /* the batter list's own name: it can hold chutney too */
   return null;
 }
-function customFake(){ return {kind:"custom",items:S.menus.lunch.map(function(i){return {id:i.id,name:i.name,price:i.price};}).concat(S.menus.batter.map(function(b){return {id:b.id,name:b.name,price:b.rate,unit:"kg",src:"batter"};})),combos:[]}; }
+function customFake(){ var ids=S.menus.lunch.map(function(i){return i.id;}).concat(S.menus.batter.map(function(b){return b.id;})), extra=(draft&&draft.sel)||[];
+  return {kind:"custom",items:ids.concat(extra.filter(function(r){return ids.indexOf(r)<0;})).map(customMenuItem).filter(Boolean),combos:[]}; }
 function csAddW(ref,kg){
   if(kg===null){ var v=prompt("Weight in kg (for example 1.5 or 0.3)"); kg=num(v); if(!kg||kg<=0) return; }
   var o=draft.lines[ref]||0; csSetKg(ref,o+kg);
@@ -1404,30 +1419,41 @@ function viewCustomSetup(q){
   }
   var fake=customFake();
   draft.sel=draft.sel.filter(function(ref){ return customMenuItem(ref); });
-  var dishes=draft.sel.filter(function(ref){ return !customMenuItem(ref).src; }).sort(function(a,b){ var x=customMenuItem(a), y=customMenuItem(b); return LUNCH_GROUPS.indexOf(x.group)-LUNCH_GROUPS.indexOf(y.group); });
+  var gi=function(ref){ var it=customMenuItem(ref); return LUNCH_GROUPS.indexOf(it.group); };
+  var dishes=draft.sel.filter(function(ref){ var it=customMenuItem(ref); return !it.src||it.src==="kg"; }).sort(function(a,b){ return gi(a)-gi(b); });
+  var conds=draft.sel.filter(function(ref){ return customMenuItem(ref).src==="cond"; });
   var batters=draft.sel.filter(function(ref){ return customMenuItem(ref).src==="batter"; });
-  var dishHtml=dishes.map(function(ref){
+  var lpIn=function(ref,it,lp){ return '<span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price for '+esc(it.name)+'" value="'+(draft.price[ref]==null&&it.price==null?"":lp)+'" oninput="draft.price[\''+ref+'\']=num(this.value);csTotal()"></span>'; };
+  /* chutney can switch between portions and kg */
+  var modeSeg=function(ref,it){ var base=String(ref).replace(KGSUF,""), kg=it.src==="kg";
+    return '<div class="seg" role="group" aria-label="Sold by" style="margin-top:8px"><button aria-pressed="'+!kg+'" onclick="csMode(\''+base+'\',false)">Portions</button><button aria-pressed="'+kg+'" onclick="csMode(\''+base+'\',true)">kg</button></div>'; };
+  /* anything sold by weight: batter, condiments, chutney by the kg */
+  var wRow=function(ref,chips,extra){
     var it=customMenuItem(ref), qn=draft.lines[ref]||0, lp=linePrice(fake,{ref:ref,qty:qn,price:draft.price[ref]});
-    return '<div class="pick wrap"><span class="grow"><span class="nm">'+esc(it.name)+'</span><span class="meta" style="display:block">'+(it.price==null?"No price":rupee(it.price)+" each")+'</span></span>'+
-      stepper("csStep('"+ref+"',",qn)+
-      '<div class="lp">Line price <span class="money-in"><input type="number" inputmode="numeric" aria-label="Line price for '+esc(it.name)+'" value="'+lp+'" oninput="draft.price[\''+ref+'\']=num(this.value);csTotal()"></span></div></div>';
-  }).join("");
-  /* batter is picked by weight, the same way as on the batter order sheet */
-  var batHtml=batters.map(function(ref){
-    var it=customMenuItem(ref), qn=draft.lines[ref]||0, lp=linePrice(fake,{ref:ref,qty:qn,price:draft.price[ref]});
-    return '<div class="pick" style="display:block"><div style="display:flex;align-items:baseline;gap:8px"><span class="nm grow">'+esc(it.name)+'</span><span class="meta num">'+(it.price==null?"No price":rupee(it.price)+"/kg")+'</span><button class="x" style="margin-left:0;align-self:center" aria-label="Remove '+esc(it.name)+'" onclick="csRemove(\''+ref+'\')">'+I.x+'</button></div>'+
-      '<div class="wchips">'+[0.5,0.75,1].map(function(kg){return '<button class="chip" onclick="csAddW(\''+ref+'\','+kg+')">'+kgLabel(kg)+'</button>';}).join("")+'<button class="chip" onclick="csAddW(\''+ref+'\',null)">Other weight</button></div>'+
+    return '<div class="pick" style="display:block"><div style="display:flex;align-items:baseline;gap:8px"><span class="nm grow">'+esc(it.name)+'</span><span class="meta num">'+(it.src==="kg"?"":it.price==null?"No price":rupee(it.price)+"/kg")+'</span><button class="x" style="margin-left:0;align-self:center" aria-label="Remove '+esc(it.name)+'" onclick="csRemove(\''+ref+'\')">'+I.x+'</button></div>'+(extra||'')+
+      '<div class="wchips">'+chips.map(function(kg){return '<button class="chip" onclick="csAddW(\''+ref+'\','+kg+')">'+kgLabel(kg)+'</button>';}).join("")+'<button class="chip" onclick="csAddW(\''+ref+'\',null)">Other weight</button></div>'+
       (qn?'<div class="wline" style="margin-top:6px"><span class="kg"><input type="number" inputmode="decimal" step="0.05" min="0" aria-label="Weight in kg" value="'+qn+'" onchange="csSetKg(\''+ref+'\',this.value)"> <span class="small muted">kg</span></span>'+
-        '<span style="margin-left:auto" class="money-in"><input type="number" inputmode="numeric" aria-label="Line price for '+esc(it.name)+'" value="'+lp+'" oninput="draft.price[\''+ref+'\']=num(this.value);csTotal()"></span></div>':'')+'</div>';
+        '<span style="margin-left:auto">'+lpIn(ref,it,lp)+'</span></div>':'')+'</div>';
+  };
+  var dishHtml=dishes.map(function(ref){
+    var it=customMenuItem(ref);
+    if(it.src==="kg") return wRow(ref,[0.25,0.5,1],modeSeg(ref,it));
+    var qn=draft.lines[ref]||0, lp=linePrice(fake,{ref:ref,qty:qn,price:draft.price[ref]});
+    return '<div class="pick wrap"><span class="grow"><span class="nm">'+esc(it.name)+'</span><span class="meta" style="display:block">'+(it.price==null?"No price":rupee(it.price)+" each")+'</span></span>'+
+      stepper("csStep('"+ref+"',",qn)+(kgAble(it)?'<div style="width:100%">'+modeSeg(ref,it)+'</div>':'')+
+      '<div class="lp">Line price '+lpIn(ref,it,lp)+'</div></div>';
   }).join("");
+  var condHtml=conds.map(function(ref){ return wRow(ref,[0.25,0.5,1]); }).join("");
+  /* batter is picked by weight, the same way as on the batter order sheet */
+  var batHtml=batters.map(function(ref){ return wRow(ref,[0.5,0.75,1]); }).join("");
+  var blocks=[dishHtml,condHtml,batHtml].filter(Boolean).map(function(h,i){ return '<div class="list"'+(i?' style="margin-top:16px"':'')+'>'+h+'</div>'; }).join("");
   var n=draft.sel.length;
   $app.innerHTML=bar(ev?"Edit custom order":"New custom order",ev?"#/custom/"+ev.id:"#/custom")+'<main class="page">'+
     '<div class="field"><label class="f" for="cname">Customer name</label><input type="text" id="cname" autocomplete="off" autocapitalize="words" value="'+esc(draft.name)+'" oninput="draft.name=this.value;csTotal()"></div>'+
     '<div class="field"><label class="f" for="cdate">Date</label><input type="date" id="cdate" value="'+draft.date+'" onchange="draft.date=this.value"></div>'+
     '<div class="field"><label class="f">Came in on</label><div class="seg" role="group"><button aria-pressed="'+(draft.ch==="dm")+'" onclick="draft.ch=\'dm\';render()">DM</button><button aria-pressed="'+(draft.ch==="group")+'" onclick="draft.ch=\'group\';render()">Group</button></div></div>'+
     '<div class="section"><h2>Items'+(n?'<span class="aside num">'+n+'</span>':'')+'</h2>'+
-      (dishHtml?'<div class="list">'+dishHtml+'</div>':'')+
-      (batHtml?'<div class="list"'+(dishHtml?' style="margin-top:16px"':'')+'>'+batHtml+'</div>':'')+
+      blocks+
       (n?'':'<p class="empty">No items yet.</p>')+
       '<button class="btn secondary block" style="margin-top:16px" onclick="csPick()">'+(n?"Add or remove items":"Add items")+'</button></div></main>';
   dock('<div class="tot num" style="align-self:center;min-width:84px"><span class="small muted" style="display:block">Total</span><b id="csTot" style="font-size:20px">'+rupee(0)+'</b></div><button class="btn primary" id="csSave" onclick="saveCustom()">'+(ev?"Save":"Save order")+'</button>');
@@ -1435,26 +1461,38 @@ function viewCustomSetup(q){
 }
 /* the item picker: every lunch dish by group, then batter; ticks are kept only on Done */
 var cpk=null;
+function csBase(r){ return String(r).replace(KGSUF,""); }
 function csPick(){
-  cpk={on:{}}; draft.sel.forEach(function(r){ cpk.on[r]=true; });
+  cpk={on:{}}; draft.sel.forEach(function(r){ cpk.on[csBase(r)]=true; });
+  /* the batter list can hold things sold alongside batter (chutney); one that's already a lunch dish is picked from lunch, not twice */
+  var bats=S.menus.batter.filter(function(b){ return !S.menus.lunch.some(function(l){ return normName(l.name)===normName(b.name); }); });
   var row=function(id,name,meta){ return '<div class="pick" data-name="'+esc(normName(name))+'"><label class="check grow" style="min-height:0;padding:0"><input type="checkbox" '+(cpk.on[id]?'checked':'')+' onchange="if(this.checked)cpk.on[\''+id+'\']=true;else delete cpk.on[\''+id+'\'];csPickCount()"><span class="grow"><span class="nm">'+esc(name)+'</span></span></label><span class="val muted num">'+meta+'</span></div>'; };
-  var body='<input type="search" class="search" placeholder="Search dishes and batter" aria-label="Search dishes and batter" oninput="filterDishes(this.value)">'+
-    LUNCH_GROUPS.map(function(g){ var items=S.menus.lunch.filter(function(i){return i.group===g;}).sort(function(a,b){return a.name.localeCompare(b.name);}); if(!items.length) return '';
-      return '<div class="sgroup"><div class="grouphead">'+g+'</div><div class="list">'+items.map(function(it){ return row(it.id,it.name,it.price==null?"No price":rupee(it.price)); }).join("")+'</div></div>'; }).join("")+
-    (S.menus.batter.length?'<div class="sgroup"><div class="grouphead">Batter</div><div class="list">'+S.menus.batter.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(it){ return row(it.id,it.name,it.rate==null?"No price":rupee(it.rate)+"/kg"); }).join("")+'</div></div>':'')+
-    '<button class="btn secondary block" style="margin-top:16px" onclick="csNewDish()">New dish</button>';
+  var grp=function(title,items,meta){ return items.length?'<div class="sgroup"><div class="grouphead">'+title+'</div><div class="list">'+items.sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(it){ return row(it.id,it.name,meta(it)); }).join("")+'</div></div>':''; };
+  var each=function(it){ return it.price==null?"No price":rupee(it.price); }, perKg=function(v){ return v==null?"No price":rupee(v)+"/kg"; };
+  var body='<input type="search" class="search" placeholder="Search" aria-label="Search dishes, condiments and batter" oninput="filterDishes(this.value)">'+
+    LUNCH_GROUPS.map(function(g){ return grp(g,S.menus.lunch.filter(function(i){return i.group===g;}),each); }).join("")+
+    grp(COND,S.menus.lunch.filter(isCond),function(it){ return perKg(it.price); })+
+    grp("Batter",bats,function(it){ return perKg(it.rate); })+
+    '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" style="flex:1" onclick="csNewDish(false)">New dish</button><button class="btn secondary" style="flex:1" onclick="csNewDish(true)">New condiment</button></div>';
   openSheet({title:"Add items",body:body,foot:'<button class="btn primary" id="cpkDone" onclick="csPickDone()">Done</button>'});
   csPickCount();
 }
 function csPickCount(){ var b=document.getElementById("cpkDone"), k=Object.keys(cpk.on).length; if(b) b.textContent=k?"Done · "+plural(k,"item"):"Done"; }
 function csPickDone(){
-  var keep=draft.sel.filter(function(r){ return cpk.on[r]; });
-  draft.sel.forEach(function(r){ if(!cpk.on[r]){ delete draft.lines[r]; delete draft.price[r]; } });
-  Object.keys(cpk.on).forEach(function(r){ if(keep.indexOf(r)<0){ keep.push(r); var it=customMenuItem(r); if(it&&!it.src) draft.lines[r]=1; } });
+  var keep=draft.sel.filter(function(r){ return cpk.on[csBase(r)]; }), had=keep.map(csBase);
+  draft.sel.forEach(function(r){ if(!cpk.on[csBase(r)]){ delete draft.lines[r]; delete draft.price[r]; } });
+  Object.keys(cpk.on).forEach(function(r){ if(had.indexOf(r)<0){ keep.push(r); var it=customMenuItem(r); if(it&&!it.src) draft.lines[r]=1; } });
   draft.sel=keep; cpk=null; closeSheet(); render();
 }
-/* a new dish made from the picker keeps what's ticked so far and comes in ticked */
-function csNewDish(){ csPickDone(); newItemSheet("lunch",true); }
+/* a new dish or condiment made from the picker keeps what's ticked so far and comes in ticked */
+function csNewDish(cond){ csPickDone(); newItemSheet("lunch",true,cond); }
+/* chutney: portions or kg. The two keep their own quantities apart; switching starts the other one fresh */
+function csMode(base,kg){
+  var from=kg?base:base+KGSUF, to=kg?base+KGSUF:base, ix=draft.sel.indexOf(from); if(ix<0) return;
+  draft.sel[ix]=to; delete draft.lines[from]; delete draft.price[from];
+  if(!kg) draft.lines[to]=1;
+  render();
+}
 function csRemove(ref){ draft.sel=draft.sel.filter(function(r){return r!==ref;}); delete draft.lines[ref]; delete draft.price[ref]; render(); }
 function stepper(fnPrefix,q){ return '<span class="step"><button aria-label="Less" '+(q?'':'disabled')+' onclick="'+fnPrefix+'-1)">−</button><span class="q">'+q+'</span><button aria-label="More" onclick="'+fnPrefix+'1)">+</button></span>'; }
 function csStep(ref,d){ var o=draft.lines[ref]||0, q=Math.round((o+d)*1000)/1000, p=scalePrice(draft.price[ref],o,q);
@@ -1483,9 +1521,9 @@ function viewCustom(id){
   var o=ev.orders[0], kc=kitchenCount(ev).filter(function(c){return c.q;});
   $app.innerHTML=bar("Custom order",isPast(ev)?"#/history":"#/custom",'<a class="act" href="#/custom/setup?id='+ev.id+'">Edit</a>')+'<main class="page">'+
     '<h2 class="title" style="margin-top:6px">'+esc(o.name||"No name")+'</h2><p class="sub">'+relDate(ev.date)+(relDate(ev.date)!==fmtDate(ev.date)?" · "+fmtDate(ev.date):"")+' · '+(o.ch==="dm"?"DM":"Group")+'</p>'+
-    '<div class="section"><h2>'+(kc.some(function(c){return c.it.src==="batter";})?"To prepare":"To cook")+'<span class="aside num">'+rupee(orderTotal(ev,o))+'</span></h2><div class="card pad count">'+kc.map(function(c){
+    '<div class="section"><h2>'+(kc.some(function(c){return c.it.src;})?"To prepare":"To cook")+'<span class="aside num">'+rupee(orderTotal(ev,o))+'</span></h2><div class="card pad count">'+kc.map(function(c){
       var ln=o.lines.filter(function(l){return l.ref===c.it.id;})[0];
-      return '<div class="ci"><div class="cn">'+esc(c.it.name)+'<div class="t2 num">'+rupee(linePrice(ev,ln))+'</div></div><div class="cv">'+(c.it.src==="batter"?kgLabel(c.q):c.q)+'</div></div>';
+      return '<div class="ci"><div class="cn">'+esc(c.it.name)+'<div class="t2 num">'+rupee(linePrice(ev,ln))+'</div></div><div class="cv">'+(c.it.src?kgLabel(c.q):c.q)+'</div></div>';
     }).join("")+'</div></div>'+
     '<div class="section"><div class="list">'+orderRow(ev,o)+'</div>'+'</div>'+
     '<div class="section"><button class="btn danger" onclick="deleteCustom(\''+ev.id+'\')">Delete custom order</button></div></main>';
@@ -1595,10 +1633,11 @@ function deleteOrder(){
 
 /* ======================= NEW ITEM ======================= */
 var ni=null;
-function newItemSheet(kind,addToDraft){
-  ni={kind:kind,toDraft:addToDraft,name:"",group:"Curries",price:null,unit:"piece",pair:null,topping:null,save:kind!=="drops"};
+function newItemSheet(kind,addToDraft,cond){
+  ni={kind:kind,toDraft:addToDraft,name:"",group:cond?COND:"Curries",price:null,unit:"piece",pair:null,topping:null,save:kind!=="drops"};
   var b='<div class="field"><label class="f" for="niName">Name</label><input type="text" id="niName" autocapitalize="words" oninput="ni.name=this.value;niState()"></div>';
-  if(kind==="lunch") b+='<div class="field"><label class="f" for="niGroup">Group</label><select id="niGroup" onchange="ni.group=this.value">'+LUNCH_GROUPS.map(function(g){return '<option>'+g+'</option>';}).join("")+'</select></div>'+
+  if(kind==="lunch"&&cond) b+='<div class="field"><label class="f" for="niPrice">Price per kg</label><span class="money-in"><input type="number" inputmode="numeric" id="niPrice" style="width:140px" oninput="ni.price=num(this.value)"></span></div>';
+  else if(kind==="lunch") b+='<div class="field"><label class="f" for="niGroup">Group</label><select id="niGroup" onchange="ni.group=this.value">'+LUNCH_GROUPS.map(function(g){return '<option>'+g+'</option>';}).join("")+'</select></div>'+
     '<div class="field"><label class="f" for="niPrice">Price</label><span class="money-in"><input type="number" inputmode="numeric" id="niPrice" style="width:140px" oninput="ni.price=num(this.value)"></span></div>';
   if(kind==="batter") b+='<div class="field"><label class="f" for="niPrice">Price per kg</label><span class="money-in"><input type="number" inputmode="numeric" id="niPrice" style="width:140px" oninput="ni.price=num(this.value)"></span></div>'+
     '<div class="field"><label class="check"><input type="checkbox" onchange="ni.topping=this.checked?15:null">Offers a topping (₹15 per kilo started, editable later)</label></div>';
@@ -1606,7 +1645,7 @@ function newItemSheet(kind,addToDraft){
     '<div class="field"><label class="f" for="niPrice">Price</label><span class="money-in"><input type="number" inputmode="numeric" id="niPrice" style="width:140px" oninput="ni.price=num(this.value)"></span></div>'+
     '<div class="field"><label class="f" for="niPair">Price for 2 (optional, per piece or portion)</label><span class="money-in"><input type="number" inputmode="numeric" id="niPair" style="width:140px" oninput="ni.pair=num(this.value)"></span></div>'+
     (addToDraft?'<div class="field"><label class="check"><input type="checkbox" onchange="ni.save=this.checked">Save to drops menu list</label></div>':'');
-  openSheet({title:{lunch:"New dish",batter:"New batter item",drops:addToDraft?"One-off item":"New drop item"}[kind],short:true,body:b,
+  openSheet({title:{lunch:cond?"New condiment":"New dish",batter:"New batter item",drops:addToDraft?"One-off item":"New drop item"}[kind],short:true,body:b,
     foot:'<button class="btn primary" id="niSave" disabled onclick="saveNewItem()">Add</button>'});
   setTimeout(function(){ var n=document.getElementById("niName"); if(n) n.focus(); },280);
 }
@@ -1621,7 +1660,7 @@ function saveNewItem(){
     if(draft.kind==="lunch"){ draft.sel[id]=true; draft.price[id]=item.price; }
     if(draft.kind==="batter"){ draft.sel[id]=true; draft.rate[id]=item.rate; draft.top[id]=item.topping; }
     if(draft.kind==="drop") draft.items.push({id:id,name:nm,unit:item.unit,rate:item.rate,pair:item.pair});
-    if(draft.kind==="custom"&&ni.kind==="lunch"){ draft.sel.push(id); draft.lines[id]=1; }
+    if(draft.kind==="custom"&&ni.kind==="lunch"){ draft.sel.push(id); if(!isCond(item)) draft.lines[id]=1; }
   }
   save(); closeSheet(); render(); toast(nm+" added");
 }
@@ -1633,11 +1672,11 @@ function viewMenu(kind,q){
   var items=S.menus[kind].slice().sort(function(a,b){return a.name.localeCompare(b.name);});
   var body;
   function row(it){
-    var meta=kind==="lunch"?(it.price==null?"No price yet":rupee(it.price)):kind==="batter"?(it.rate==null?"No price yet":rupee(it.rate)+" per kg")+(it.topping!=null?" · topping "+rupee(it.topping)+" per kilo started":""):priceDesc(it);
+    var meta=kind==="lunch"?(it.price==null?"No price yet":rupee(it.price)+(isCond(it)?" per kg":"")):kind==="batter"?(it.rate==null?"No price yet":rupee(it.rate)+" per kg")+(it.topping!=null?" · topping "+rupee(it.topping)+" per kilo started":""):priceDesc(it);
     var lp=kind==="drops"?"":lastPostedText(kind,it);
     return '<button class="row" onclick="editItem(\''+kind+'\',\''+it.id+'\')"><span class="grow"><span class="t1" style="display:block">'+esc(it.name)+'</span><span class="t2 num" style="display:block">'+esc(meta)+(lp?" · "+lp:"")+'</span></span>'+I.chev+'</button>';
   }
-  if(kind==="lunch") body=LUNCH_GROUPS.map(function(g){ var g2=items.filter(function(i){return i.group===g;}); return g2.length?'<div class="grouphead">'+g+' · '+g2.length+'</div><div class="list">'+g2.map(row).join("")+'</div>':""; }).join("");
+  if(kind==="lunch") body=LUNCH_GROUPS.concat([COND]).map(function(g){ var g2=items.filter(function(i){return i.group===g;}); return g2.length?'<div class="grouphead">'+g+' · '+g2.length+'</div><div class="list">'+g2.map(row).join("")+'</div>':""; }).join("");
   else body='<div class="list" style="margin-top:12px">'+items.map(row).join("")+'</div>';
   var unpriced=items.filter(function(i){ return (kind==="lunch"?i.price:i.rate)==null; }).length;
   $app.innerHTML=bar(title,back)+'<main class="page"><p class="sub">'+items.length+' items'+(unpriced?' · '+unpriced+' with no price yet':'')+'</p>'+body+'</main>';
@@ -1648,9 +1687,9 @@ function editItem(kind,id){
   var it=S.menus[kind].filter(function(i){return i.id===id;})[0]; if(!it) return;
   ni={kind:kind,id:id,name:it.name,group:it.group,price:kind==="lunch"?it.price:it.rate,unit:it.unit,pair:it.pair,topping:it.topping};
   var b='<div class="field"><label class="f" for="eiName">Name</label><input type="text" id="eiName" value="'+esc(it.name)+'" oninput="ni.name=this.value"></div>';
-  if(kind==="lunch") b+='<div class="field"><label class="f">Group</label><select onchange="ni.group=this.value">'+LUNCH_GROUPS.map(function(g){return '<option '+(g===it.group?'selected':'')+'>'+g+'</option>';}).join("")+'</select></div>';
+  if(kind==="lunch"&&!isCond(it)) b+='<div class="field"><label class="f">Group</label><select onchange="ni.group=this.value">'+LUNCH_GROUPS.map(function(g){return '<option '+(g===it.group?'selected':'')+'>'+g+'</option>';}).join("")+'</select></div>';
   if(kind==="drops") b+='<div class="field"><label class="f">Sold</label><select onchange="ni.unit=this.value">'+["piece","kg","portion"].map(function(u){return '<option value="'+u+'" '+(u===it.unit?'selected':'')+'>'+UNIT_LABEL[u]+'</option>';}).join("")+'</select></div>';
-  b+='<div class="field"><label class="f">'+(kind==="batter"?"Price per kg":"Price")+'</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+(ni.price==null?"":ni.price)+'" oninput="ni.price=num(this.value)"></span></div>';
+  b+='<div class="field"><label class="f">'+(kind==="batter"||isCond(it)?"Price per kg":"Price")+'</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+(ni.price==null?"":ni.price)+'" oninput="ni.price=num(this.value)"></span></div>';
   if(kind==="batter"&&it.topping!=null) b+='<div class="field"><label class="f">Topping, per kilo started</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+it.topping+'" oninput="ni.topping=num(this.value)"></span></div>';
   if(kind==="drops") b+='<div class="field"><label class="f">Price for 2 (optional)</label><span class="money-in"><input type="number" inputmode="numeric" style="width:140px" value="'+(it.pair==null?"":it.pair)+'" oninput="ni.pair=num(this.value)"></span></div>';
   b+='<div class="section"><button class="btn danger" onclick="removeItem()">Remove from list</button></div>';
@@ -1799,6 +1838,7 @@ function lineCost(ev,ln){
     return miss.length?{c:null,items:miss}:{c:s*q};
   }
   var it=evItem(ev,ln.ref); if(!it) return {c:0};
+  if(it.src==="kg") return {c:null,items:[{name:it.name+" by the kg",mk:"lunch",mid:null}]};
   var mk=it.src==="batter"?"batter":menuKindOf(ev), cr=costRef(mk,it.src==="batter"?{id:it.id,name:it.base||it.name}:it), u=cr.mid?unitCost(mk,cr.mid):null;
   return u==null?{c:null,items:[{name:cr.name,mk:mk,mid:cr.mid}]}:{c:u*q*cr.f};
 }
