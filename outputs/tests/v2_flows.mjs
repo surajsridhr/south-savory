@@ -303,8 +303,10 @@ async function batterFlow(browser) {
   await page.click('.dock .btn.primary');
   await page.click('.dock >> text=Add order');
   await page.fill('#odName', 'Anitha');
-  // Idly 1 kg = ₹120
-  await page.locator('.pick', { hasText: 'Idly' }).locator('button.chip', { hasText: '1 kg' }).click();
+  // Idly ½ kg tapped twice is one line of 1 kg = ₹120
+  await page.locator('.pick', { hasText: 'Idly' }).locator('button.chip', { hasText: '½ kg' }).click();
+  await page.locator('.pick', { hasText: 'Idly' }).locator('button.chip', { hasText: '½ kg' }).click();
+  ok('tapping the same weight twice adds to one line (½ + ½ = 1 kg)', await page.locator('.pick', { hasText: 'Idly' }).locator('.wline').count() === 1 && await page.locator('.pick', { hasText: 'Idly' }).locator('input[aria-label="Weight in kg"]').inputValue() === '1');
   // Paddu 750 g with topping = round(120*0.75)=90 + 15 = 105
   await page.locator('.pick', { hasText: 'Paddu' }).locator('button.chip', { hasText: '750 g' }).click();
   await page.locator('.pick', { hasText: 'Paddu' }).locator('input[type=checkbox]').check();

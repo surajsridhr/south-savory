@@ -1596,7 +1596,11 @@ function weightLine(ev,it,l,ix){
 function odStep(ref,d){ var ix=lineIx(ref); if(ix<0){ if(d>0) od.lines.push({ref:ref,qty:1,price:null}); } else { var l=od.lines[ix]; l.price=scalePrice(l.price,l.qty,l.qty+d); l.qty+=d; if(l.qty<=0) od.lines.splice(ix,1); } drawOrder(); }
 function addW(ref,kg){
   if(kg===null){ var v=prompt("Weight in kg (for example 1.5 or 0.3)"); kg=num(v); if(!kg||kg<=0) return; }
-  od.lines.push({ref:ref,qty:kg,top:false,price:null}); drawOrder();
+  /* another tap on the same batter adds to its line (½ kg twice is 1 kg), not a second line */
+  var ix=-1; od.lines.forEach(function(l,k){ if(l.ref===ref) ix=k; });
+  if(ix<0) od.lines.push({ref:ref,qty:kg,top:false,price:null});
+  else { var l=od.lines[ix], q=Math.round((l.qty+kg)*1000)/1000; l.price=scalePrice(l.price,l.qty,q); l.qty=q; }
+  drawOrder();
 }
 function setLineKg(ix,v){ var kg=num(v); if(!kg||kg<=0){ od.lines.splice(ix,1); } else { od.lines[ix].price=scalePrice(od.lines[ix].price,od.lines[ix].qty,kg); od.lines[ix].qty=kg; } drawOrder(); }
 function setKg(ref,v){
