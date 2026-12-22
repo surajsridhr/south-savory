@@ -554,6 +554,8 @@ function flatten(s){
   (c.recipes||[]).forEach(function(r){ m["c:r:"+r.id]=JSON.stringify(r); });
   m["c:set"]=JSON.stringify({overhead:c.overhead==null?15:c.overhead});
   m["x:meta"]=JSON.stringify({oldKeys:s.meta.oldKeys||{},imported:s.meta.imported||null});
+  (s.expenses||[]).forEach(function(x){ m["x:exp:"+x.id]=JSON.stringify(x); });
+  Object.keys(s.other||{}).forEach(function(id){ m[id]=s.other[id]; });
   return m;
 }
 function unflatten(m,meta){
@@ -568,6 +570,9 @@ function unflatten(m,meta){
     else if(id.indexOf("c:r:")===0) s.costs.recipes.push(JSON.parse(d));
     else if(id==="c:set"){ var cs=JSON.parse(d); if(cs.overhead!=null) s.costs.overhead=cs.overhead; }
     else if(id==="x:meta"){ var mm=JSON.parse(d); s.meta.oldKeys=mm.oldKeys||{}; if(mm.imported) s.meta.imported=mm.imported; }
+    else if(id.indexOf("x:exp:")===0){ (s.expenses=s.expenses||[]).push(JSON.parse(d)); }
+    /* rows a newer version of the app writes are kept as they are, so this phone never deletes them */
+    else { (s.other=s.other||{})[id]=d; }
   });
   orders.sort(function(a,b){ return (a.order.t||0)-(b.order.t||0); }).forEach(function(r){ var e=s.events[r.eventId]; if(e) e.orders.push(r.order); });
   return s;
@@ -612,7 +617,7 @@ async function syncNow(){
         if(rec.deleted){ if(rec.id in cur){ delete cur[rec.id]; changed=true; } delete SYNC.last[rec.id]; }
         else { if(cur[rec.id]!==rec.data){ cur[rec.id]=rec.data; changed=true; } SYNC.last[rec.id]=rec.data; }
       });
-      if(changed){ S=unflatten(cur,S.meta); store.save(S); if(tidySizedDrops()) save(); }
+      if(changed){ S=unflatten(cur,S.meta); store.save(S); if(tidySizedDrops()|tidyRecipes()) save(); }
     }
     SYNC.cursor=got.cursor; SYNC.state="ok"; SYNC.at=Date.now();
     if(changed) softRender();
@@ -631,7 +636,7 @@ async function syncReconcile(){
     Object.keys(SYNC.pending).forEach(function(id){ var p=SYNC.pending[id]; if(p.deleted) delete merged[id]; else merged[id]=p.data; });
     var before=JSON.stringify(flatten(S));
     S=unflatten(merged,S.meta); store.save(S);
-    SYNC.last=flatten(S); if(tidySizedDrops()) save(); SYNC.cursor=got.cursor; SYNC.state="ok"; SYNC.at=Date.now();
+    SYNC.last=flatten(S); if(tidySizedDrops()|tidyRecipes()) save(); SYNC.cursor=got.cursor; SYNC.state="ok"; SYNC.at=Date.now();
     if(JSON.stringify(SYNC.last)!==before) softRender();
   }catch(e){ if(SYNC.state!=="signedout") SYNC.state="offline"; }
   finally{ SYNC.busy=false; syncPersist(); syncBadge(); }
@@ -683,7 +688,7 @@ async function syncStart(){
       SYNC.last=server;
     }
     SYNC.cursor=got.cursor; SYNC.state="ok"; SYNC.at=Date.now();
-    if(tidySizedDrops()) store.save(S);
+    if(tidySizedDrops()|tidyRecipes()) store.save(S);
     var cur2=flatten(S), now=Date.now();
     Object.keys(cur2).forEach(function(id){ if(cur2[id]!==SYNC.last[id]) SYNC.pending[id]={id:id,data:cur2[id],deleted:0,ts:now}; });
     SYNC.last=cur2; syncPersist(); render();
@@ -885,6 +890,16 @@ var SS_WORD='<svg class="sswordmark" viewBox="250 381 488 113" role="img" aria-l
    from a web address, straight from disk, or inside a preview that blocks the page
    address from changing. The address bar is updated only where that is allowed,
    which keeps the phone's back button working when it is. */
+/* Expenses are on only on phones where #/expenses/on has been opened (#/expenses/off hides them again).
+   The records still sync to every phone; a phone without the switch just doesn't show them. */
+var EXP_ON=(function(){ try{ return localStorage.getItem("ss.expenses")==="on"; }catch(e){ return false; } })();
+/* a message shared from another app (Messages, a UPI app) opens as a new expense */
+(function(){
+  if(!EXP_ON) return;
+  var sp=new URLSearchParams(location.search), t=[sp.get("title"),sp.get("text"),sp.get("url")].filter(Boolean).join(" ").trim();
+  if(!t||location.hash.length>2) return;
+  history.replaceState(null,"",location.pathname+"#/expenses/new?sms="+encodeURIComponent(t.slice(0,1000)));
+})();
 var current=(location.hash&&location.hash.length>1)?location.hash:"#/";
 var canPush=/^(https?|file):$/.test(location.protocol);
 function route(){
@@ -985,6 +1000,11 @@ function render(){
   if(p==="/costs") return viewCosts();
   if(p==="/costs/month") return viewMonth(r.q);
   if(p==="/costs/ingredients") return viewIngredients();
+  if(p==="/expenses/on"||p==="/expenses/off"){ EXP_ON=p==="/expenses/on"; try{ localStorage.setItem("ss.expenses",EXP_ON?"on":"off"); }catch(e){} toast(EXP_ON?"Expenses on for this phone":"Expenses off for this phone"); return go(EXP_ON?"#/expenses":"#/costs"); }
+  if(p.indexOf("/expenses")===0&&!EXP_ON) return go("#/");
+  if(p==="/expenses") return viewExpenses(r.q);
+  if(p==="/expenses/new") return viewExpenseForm(null,r.q);
+  if((m=p.match(/^\/expenses\/(.+)$/))) return viewExpenseForm(m[1],r.q);
   if((m=p.match(/^\/costs\/item\/(lunch|batter|drops)\/(.+)$/))) return viewCostItem(m[1],m[2],r.q);
   return viewHome();
 }
@@ -1792,6 +1812,21 @@ function menuIdFor(mk,it){ if(menuItem2(mk,it.id)) return it.id; var m=S.menus[m
    until nothing is left to fold; the result is the same everywhere, so it syncs cleanly. */
 var SIZED_RE=/^(.*?)\s*\(\s*(½|[\d.]+)\s*(kg|g)\s*\)\s*$/i;
 function sizeKg(name){ var m=SIZED_RE.exec(name||""); if(!m) return null; var n=m[2]==="½"?0.5:parseFloat(m[2]); var kg=m[3].toLowerCase()==="g"?n/1000:n; return kg>0?{base:m[1].trim(),kg:kg}:null; }
+/* A dish deleted and added again gets a new id, and its recipe was left on the old one, out of sight.
+   The old name is still on past days' menus, so the recipe moves to the dish now carrying that name.
+   Same result on every phone, so it syncs cleanly. */
+function tidyRecipes(){
+  var c=costs(), moved=false;
+  c.recipes.forEach(function(r){
+    if(r.kind!=="item"||!S.menus[r.menuKind]||menuItem2(r.menuKind,r.menuId)) return;
+    var name=null; events().some(function(ev){ var it=evItem(ev,r.menuId); if(it){ name=it.base||it.name; return true; } return false; });
+    if(!name) return;
+    var now=S.menus[r.menuKind].filter(function(i){return normName(i.name)===normName(name);})[0];
+    if(!now||recipeById(itemRecipeId(r.menuKind,now.id))) return;
+    r.menuId=now.id; r.id=itemRecipeId(r.menuKind,now.id); moved=true;
+  });
+  return moved;
+}
 function tidySizedDrops(){
   var changed=false;
   events("drop").forEach(function(ev){
@@ -1894,7 +1929,9 @@ function viewCosts(){
   $app.innerHTML='<header class="bar"><h1 style="padding-left:8px">Costs</h1></header><main class="page">'+
     lunchHtml+dropHtml+
     '<div class="section"><h2>Costed items<span class="aside">cost per portion, kg or piece</span></h2>'+(ownRows?'<div class="list">'+ownRows+'</div>':'<p class="empty">None yet. Tap Cost an item and add what goes into it.</p>')+'</div>'+
-    '<div class="section"><h2>'+monthName(ym)+'</h2><a class="card owedrow" style="margin-top:0" href="#/costs/month?m='+ym+'"><span><span style="font-weight:500">Monthly report</span><span class="sub" style="display:block;margin:0">'+rupee(mt.rev)+' revenue so far'+(mt.unc?' · some items not costed':'')+'</span></span><span style="margin-left:auto;display:flex">'+I.chev+'</span></a></div>'+
+    '<div class="section"><h2>'+monthName(ym)+'</h2>'+
+      (EXP_ON?'<a class="card owedrow" style="margin-top:0;margin-bottom:8px" href="#/expenses?m='+ym+'"><span><span style="font-weight:500">Expenses</span><span class="sub num" style="display:block;margin:0">'+rupee(expTotal(ym))+' spent · '+plural(expList(ym).length,"expense")+'</span></span>'+I.chev+'</a>':'')+
+      '<a class="card owedrow" style="margin-top:0" href="#/costs/month?m='+ym+'"><span><span style="font-weight:500">Monthly report</span><span class="sub" style="display:block;margin:0">'+rupee(mt.rev)+' revenue so far'+(mt.unc?' · some items not costed':'')+'</span></span><span style="margin-left:auto;display:flex">'+I.chev+'</span></a></div>'+
     '<div class="section"><h2>Settings</h2><div class="list">'+
       '<a class="row" href="#/costs/ingredients"><span class="grow"><span class="t1" style="display:block">Ingredients</span><span class="t2" style="display:block">'+plural(costs().ings.length,"ingredient")+(noPrice?' · '+noPrice+' with no price':'')+'</span></span>'+I.chev+'</a>'+
       '<button class="row" onclick="editOverhead()"><span class="grow"><span class="t1" style="display:block">Overhead</span><span class="t2" style="display:block">Spices, gas and labour, on top of ingredients</span></span><span class="val num" style="font-weight:500">'+overhead()+'%</span>'+I.chev+'</button>'+
@@ -2074,6 +2111,77 @@ function removeIng(){
   toast(g.name+" removed",function(){ c.ings.splice(ix,0,g); c.recipes.forEach(function(r,k){ r.lines=JSON.parse(snap[k]); }); save(); render(); });
 }
 
+/* ======================= EXPENSES =======================
+   What was bought for the kitchen: shared in from a bank or UPI message, or typed in for cash.
+   A removed expense is kept, marked gone, so an older copy of the app can't bring it back or lose it. */
+var EXP_KINDS=["Vegetables","Groceries","Dairy","Gas","Packaging","Other"];
+function expAll(){ return (S.expenses=S.expenses||[]).filter(function(x){return !x.gone;}); }
+function expList(ym){ return expAll().filter(function(x){return x.date.slice(0,7)===ym;}).sort(function(a,b){ return a.date<b.date?1:a.date>b.date?-1:(b.t||0)-(a.t||0); }); }
+function expTotal(ym){ return expList(ym).reduce(function(a,x){return a+(Number(x.amount)||0);},0); }
+/* reads a bank or UPI message: the amount, who was paid, the day. Anything it can't read is left blank */
+var MON={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+function parseSms(t){
+  t=String(t||"").replace(/\s+/g," ").trim(); var o={amount:null,to:"",date:null};
+  var a=/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i.exec(t); if(a) o.amount=Math.round(Number(a[1].replace(/,/g,""))*100)/100;
+  var y=function(v){ v=Number(v); return v<100?2000+v:v; }, ok=function(yy,mm,dd){ if(!(mm>=1&&mm<=12&&dd>=1&&dd<=31)) return null; var k=yy+"-"+pad2(mm)+"-"+pad2(dd); return k<=todayKey()?k:null; };
+  var d=/\b(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})\b/.exec(t); if(d) o.date=ok(y(d[3]),Number(d[2]),Number(d[1]));
+  if(!o.date){ d=/\b(\d{1,2})[- ]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[- ,]?(\d{2,4})\b/i.exec(t); if(d) o.date=ok(y(d[3]),MON[d[2].toLowerCase()],Number(d[1])); }
+  var v=/\bvpa\s+([\w.-]+)@/i.exec(t);
+  var w=v?[null,v[1]]:/\b(?:to|at|towards)\s+(?:vpa\s+|a\/c\s+)?([A-Za-z0-9][A-Za-z0-9 .&@_'\/-]{1,40}?)(?=\s+on\b|\s+ref\b|\s+upi\b|\s+via\b|\s+avl\b|\s+for\b|[.,;(]|\s+-|$)/i.exec(t);
+  if(w){ var nm=w[1].trim(); if(nm.indexOf("@")>0) nm=nm.split("@")[0]; if(!/^(your|you|a\/c|ac|account)\b/i.test(nm)) o.to=nm.replace(/[._-]+/g," ").toLowerCase().replace(/\b\w/g,function(c){return c.toUpperCase();}).trim(); }
+  return o;
+}
+/* the kind used last time for the same shop */
+function expKindFor(to){ var n=normName(to); if(!n) return null; var hit=expAll().filter(function(x){return normName(x.to)===n;}).sort(function(a,b){return (b.t||0)-(a.t||0);})[0]; return hit?hit.kind:null; }
+function viewExpenses(q){
+  var ym=/^\d{4}-\d{2}$/.test(q.m||"")?q.m:todayKey().slice(0,7), thisM=todayKey().slice(0,7), list=expList(ym), tot=expTotal(ym);
+  var by={}; list.forEach(function(x){ by[x.kind]=(by[x.kind]||0)+(Number(x.amount)||0); });
+  var kinds=EXP_KINDS.filter(function(k){return by[k];});
+  var days={}, order=[]; list.forEach(function(x){ if(!days[x.date]){ days[x.date]=[]; order.push(x.date); } days[x.date].push(x); });
+  $app.innerHTML=bar("Expenses","#/costs")+'<main class="page">'+
+    '<div style="display:flex;align-items:center;gap:8px;margin-top:4px"><button class="btn secondary icon" aria-label="Previous month" onclick="go(\'#/expenses?m='+addMonths(ym,-1)+'\')">'+I.back+'</button>'+
+      '<h2 class="title" style="flex:1;text-align:center;font-size:20px">'+monthName(ym)+'</h2>'+
+      '<button class="btn secondary icon" aria-label="Next month" '+(ym>=thisM?'disabled':'')+' onclick="go(\'#/expenses?m='+addMonths(ym,1)+'\')"><span style="display:flex;transform:scaleX(-1)">'+I.back+'</span></button></div>'+
+    '<div class="section"><div class="card strip num" style="grid-template-columns:1fr 1fr"><div><div class="lab">Spent</div><div class="v money">'+rupee(tot)+'</div></div><div><div class="lab">Expenses</div><div class="v">'+list.length+'</div></div></div>'+
+      (kinds.length>1?'<div class="list" style="margin-top:12px">'+kinds.map(function(k){ return '<div class="row"><span class="grow t1">'+k+'</span><span class="amt num">'+rupee(by[k])+'</span></div>'; }).join("")+'</div>':'')+'</div>'+
+    (order.length?order.map(function(d){ return '<div class="section"><h2>'+relDate(d)+'<span class="aside num">'+rupee(days[d].reduce(function(a,x){return a+(Number(x.amount)||0);},0))+'</span></h2><div class="list">'+days[d].map(function(x){
+        return '<a class="row" href="#/expenses/'+x.id+'"><span class="grow"><span class="t1" style="display:block">'+esc(x.to||x.kind)+'</span><span class="t2" style="display:block">'+esc(x.to?x.kind:"")+'</span></span><span class="amt num">'+rupee(x.amount)+'</span>'+I.chev+'</a>'; }).join("")+'</div></div>'; }).join("")
+      :'<p class="empty" style="margin-top:16px">No expenses in '+monthName(ym)+'.</p>')+'</main>';
+  dock('<button class="btn primary" onclick="go(\'#/expenses/new\')">Add expense</button>');
+  tabbar("costs");
+}
+var xf=null;
+function viewExpenseForm(id,q){
+  var x=id?(S.expenses||[]).filter(function(e){return e.id===id&&!e.gone;})[0]:null;
+  if(id&&!x) return go("#/expenses");
+  var key=id||"new"+(q.sms?":sms":"");
+  if(!xf||xf.key!==key){
+    if(x) xf={key:key,amount:x.amount,to:x.to||"",date:x.date,kind:x.kind,sms:x.sms||""};
+    else { var p=parseSms(q.sms||""); xf={key:key,amount:p.amount,to:p.to,date:p.date||todayKey(),kind:expKindFor(p.to)||"Groceries",sms:q.sms||""}; }
+  }
+  $app.innerHTML=bar(x?"Edit expense":"New expense","#/expenses")+'<main class="page">'+
+    '<div class="field"><label class="f" for="xAmt">Amount</label><span class="money-in"><input type="number" inputmode="decimal" id="xAmt" style="width:160px" value="'+(xf.amount==null?"":xf.amount)+'" oninput="xf.amount=num(this.value);xState()"></span></div>'+
+    '<div class="field"><label class="f" for="xTo">Paid to</label><input type="text" id="xTo" autocomplete="off" autocapitalize="words" value="'+esc(xf.to)+'" oninput="xf.to=this.value" onchange="var k=expKindFor(this.value);if(k&&!xf.kindSet){xf.kind=k;document.getElementById(\'xKind\').value=k;}"></div>'+
+    '<div class="field"><label class="f" for="xKind">Kind</label><select id="xKind" onchange="xf.kind=this.value;xf.kindSet=true">'+EXP_KINDS.map(function(k){return '<option'+(k===xf.kind?' selected':'')+'>'+k+'</option>';}).join("")+'</select></div>'+
+    '<div class="field"><label class="f" for="xDate">Date</label><input type="date" id="xDate" max="'+todayKey()+'" value="'+xf.date+'" onchange="xf.date=this.value;xState()"></div>'+
+    (xf.sms?'<div class="section"><h2>Message</h2><p class="small muted" style="white-space:pre-wrap;word-break:break-word">'+esc(xf.sms)+'</p></div>':'')+
+    (x?'<div class="section"><button class="btn danger" onclick="removeExpense(\''+x.id+'\')">Remove expense</button></div>':'')+'</main>';
+  dock('<button class="btn primary" id="xSave" onclick="saveExpense(\''+(x?x.id:"")+'\')">'+(x?"Save":"Add expense")+'</button>');
+  xState(); tabbar("costs");
+}
+function xState(){ var b=document.getElementById("xSave"); if(b) b.disabled=!(xf&&xf.amount>0&&xf.date); }
+function saveExpense(id){
+  var arr=S.expenses=S.expenses||[], x=id?arr.filter(function(e){return e.id===id;})[0]:null;
+  var v={amount:xf.amount,to:(xf.to||"").trim(),date:xf.date,kind:xf.kind,sms:xf.sms||""};
+  if(x) Object.assign(x,v); else arr.push(Object.assign({id:uid(),t:Date.now()},v));
+  var ym=xf.date.slice(0,7); xf=null; save(); go("#/expenses?m="+ym); toast(x?"Saved":"Expense added");
+}
+function removeExpense(id){
+  var x=(S.expenses||[]).filter(function(e){return e.id===id;})[0]; if(!x) return;
+  x.gone=true; var ym=x.date.slice(0,7); xf=null; save(); go("#/expenses?m="+ym);
+  toast("Expense removed",function(){ x.gone=false; save(); render(); });
+}
+
 /* ---------- monthly report: the only place profit shows ---------- */
 function viewMonth(q){
   var ym=/^\d{4}-\d{2}$/.test(q.m||"")?q.m:todayKey().slice(0,7), rep=monthReport(ym), t=rep.total, thisM=todayKey().slice(0,7);
@@ -2095,6 +2203,7 @@ function viewMonth(q){
       '<button class="btn secondary icon" aria-label="Next month" '+(ym>=thisM?'disabled':'')+' onclick="go(\'#/costs/month?m='+addMonths(ym,1)+'\')"><span style="display:flex;transform:scaleX(-1)">'+I.back+'</span></button></div>'+
     '<div class="section"><div class="card strip num"><div><div class="lab">Revenue</div><div class="v money">'+rupee(t.rev)+'</div></div><div><div class="lab">Cost</div><div class="v">'+rupee(t.cost)+'</div></div><div><div class="lab">Profit</div><div class="v money'+(profit<0?' neg':'')+'">'+rupee(profit)+'</div></div></div>'+
       '</div>'+
+    (EXP_ON?'<div class="section"><h2>Spent<span class="aside num">'+rupee(expTotal(ym))+'</span></h2><a class="card owedrow" style="margin-top:0" href="#/expenses?m='+ym+'"><span><span style="font-weight:500">'+rupee(t.rev-expTotal(ym))+' left after expenses</span><span class="sub num" style="display:block;margin:0">'+rupee(t.rev)+' revenue − '+rupee(expTotal(ym))+' spent</span></span>'+I.chev+'</a></div>':'')+
     missHtml+
     '<div class="section"><h2>By category</h2>'+(catRows?'<div class="list">'+catRows+'</div>':'<p class="empty">No orders this month.</p>')+'</div></main>';
   tabbar("costs");
@@ -2339,7 +2448,7 @@ function toast(msg,undo){
   t.classList.add("show"); clearTimeout(toastT); toastT=setTimeout(function(){ t.classList.remove("show"); },undo?5000:2600);
 }
 
-tidySizedDrops(); save(); render(); syncStart();
+tidySizedDrops(); tidyRecipes(); save(); render(); syncStart();
 </script>
 </body>
 </html>

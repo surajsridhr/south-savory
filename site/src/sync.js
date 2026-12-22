@@ -25,15 +25,18 @@ export async function onRequestPost({ request, env }) {
     if (!Number.isFinite(r.ts)) return json({ error: "bad ts" }, 400);
     if (!r.deleted && (typeof r.data !== "string" || r.data.length > MAX_DATA)) return json({ error: "bad data" }, 400);
   }
-  if (!recs.length) return json({ ok: true, stored: 0 });
+  // Expenses are never deleted outright (a removed one is marked gone), so an older copy of the
+  // app that doesn't know them can't wipe them: deletes of those rows are dropped here.
+  const keep = recs.filter(r => !(r.deleted && r.id.startsWith("x:exp:")));
+  if (!keep.length) return json({ ok: true, stored: 0 });
   // One transaction: each row takes the next counter value, then the counter moves on.
-  const stmts = recs.map((r, i) => env.DB.prepare(
+  const stmts = keep.map((r, i) => env.DB.prepare(
     `INSERT INTO records (id, data, deleted, ts, rev)
      VALUES (?1, ?2, ?3, ?4, (SELECT v FROM counter WHERE k = 'rev') + ?5)
      ON CONFLICT(id) DO UPDATE SET data = excluded.data, deleted = excluded.deleted, ts = excluded.ts, rev = excluded.rev
      WHERE excluded.ts >= records.ts`
   ).bind(r.id, r.deleted ? null : r.data, r.deleted ? 1 : 0, r.ts, i + 1));
-  stmts.push(env.DB.prepare("UPDATE counter SET v = v + ?1 WHERE k = 'rev'").bind(recs.length));
+  stmts.push(env.DB.prepare("UPDATE counter SET v = v + ?1 WHERE k = 'rev'").bind(keep.length));
   await env.DB.batch(stmts);
-  return json({ ok: true, stored: recs.length });
+  return json({ ok: true, stored: keep.length });
 }
